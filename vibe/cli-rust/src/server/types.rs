@@ -33,6 +33,7 @@ pub mod method {
     /// Experimental: what each subagent of the session did.
     pub const SESSION_SUBAGENTS_READ: &str = "session/subagents/read";
     pub const RUNTIME_READ: &str = "runtime/read";
+    pub const RUN_VALIDATE_OUTPUT: &str = "run/validateOutput";
     pub const CONFIG_READ: &str = "config/read";
     /// The JSON schema of the user config, each builtin tool's settings included.
     pub const CONFIG_SCHEMA: &str = "config/schema";

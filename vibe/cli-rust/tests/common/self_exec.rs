@@ -66,6 +66,7 @@ pub fn headless_options() -> HeadlessOptions {
         max_tokens: None,
         time_limit: None,
         output_dir: None,
+        output_schema: None,
         system_prompt: None,
         model: None,
         thinking: None,

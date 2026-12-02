@@ -1155,8 +1155,17 @@ session's.
 
 ### Subagents
 
-- **explore**: Read-only codebase exploration subagent with grep, file reading,
-  and skill loading. Spawned by the model, not selectable by the user.
+Vibe offers subagents by default. Set `enable_subagents = false` to work
+without them. The model can use `explore` for read-only codebase investigation
+with grep, file reading and skill loading. It starts this profile by passing
+`config_name: "explore"` to `tools.agents.spawn`. The child inherits the
+parent's tool restrictions and the profile narrows them further.
+Pass the task in `message`. A named profile supplies the child's instructions.
+
+For independent work, give each child a self-contained brief and distinct edit
+scope. The parent waits for the reports it needs, checks the evidence and
+combines the results. Ask Vibe to handle a turn solo when you want it to work in
+the main session.
 
 Custom agents are TOML files in `~/.vibe/agents/NAME.toml`. One with
 `agent_type = "subagent"` is a custom subagent the model can spawn. It can load

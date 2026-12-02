@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use tokio::time::Instant;
 
 use super::drive::RunState;
+use super::structured;
 use super::subagents::read_subagents;
 use crate::headless_history::read_history;
 use crate::headless_run::StopRequests;
@@ -30,6 +31,7 @@ pub(super) async fn build_report(
     stop_reason: Option<TurnStop>,
     error: Option<RunError>,
     final_response: Option<String>,
+    output_schema: Option<&Value>,
     grace_ends: Instant,
 ) -> RunReport {
     let (
@@ -63,6 +65,7 @@ pub(super) async fn build_report(
     let mut rt_config = None;
     let mut subagents = Vec::new();
     let mut approval_provenance = None;
+    let mut validation = None;
     if let (Some(client), Some(session_id)) = (client, session_id.clone()) {
         // Read runtime for final stats and session log path.
         let runtime_params = RuntimeReadParams {
@@ -125,6 +128,19 @@ pub(super) async fn build_report(
         // Read while the session is live: stopping it closes its subagents.
         subagents = read_subagents(&client, &session_id, grace_ends).await;
 
+        if outcome == RunOutcome::Finished {
+            if let Some(schema) = output_schema {
+                validation = Some(
+                    tokio::time::timeout_at(
+                        grace_ends,
+                        structured::validate_response(&client, schema, final_response.as_deref()),
+                    )
+                    .await
+                    .unwrap_or_else(|_| Err(structured::validation_unavailable())),
+                );
+            }
+        }
+
         // Stop the session (persistence boundary), within the grace.
         let _ = tokio::time::timeout_at(
             grace_ends,
@@ -148,6 +164,17 @@ pub(super) async fn build_report(
         None => (outcome, error),
     };
     let outcome = final_outcome(outcome, &error, stop);
+    let (outcome, error, structured_result) = match (outcome, output_schema, validation) {
+        (RunOutcome::Finished, Some(_), Some(Ok(result))) => (outcome, error, Some(result)),
+        (RunOutcome::Finished, Some(_), validation) => {
+            let (outcome, error) = match validation {
+                Some(Err(failure)) => failure,
+                _ => structured::validation_unavailable(),
+            };
+            (outcome, Some(error), None)
+        }
+        _ => (outcome, error, None),
+    };
 
     RunReport {
         result: RunResult {
@@ -166,6 +193,7 @@ pub(super) async fn build_report(
         subagents,
         approval_provenance,
         workspace_dir,
+        structured_result,
     }
 }
 

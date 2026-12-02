@@ -57,6 +57,8 @@ class RunOutcome(StrEnum):
       refusal: ``turn_limit``, ``token_limit``, ``price_limit``, ``deadline``,
       ``terminated``, ``length``, ``refusal``. What it left is still its own
       work, to be scored.
+    - ``3`` a completed turn failed its required contract:
+      ``verification_failed`` or ``invalid_result``.
     - ``4`` the server on the other end of ``--agent-socket`` aborted the
       run: ``aborted``. Vibe does not know why; the server's message is the
       export's ``error.message``.
@@ -73,6 +75,8 @@ class RunOutcome(StrEnum):
     TERMINATED = auto()
     LENGTH = auto()
     REFUSAL = auto()
+    VERIFICATION_FAILED = auto()
+    INVALID_RESULT = auto()
     ABORTED = auto()
 
     @property
@@ -92,6 +96,8 @@ class RunOutcome(StrEnum):
                 | RunOutcome.TERMINATED
                 | RunOutcome.LENGTH
                 | RunOutcome.REFUSAL
+                | RunOutcome.VERIFICATION_FAILED
+                | RunOutcome.INVALID_RESULT
             ):
                 return 3
             case RunOutcome.ABORTED:
@@ -228,6 +234,28 @@ class RunSubagent(BaseModel):
     journal_dir: str | None = None
 
 
+class VerificationCheck(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    gate_id: str
+    status: Literal[
+        "passed",
+        "receipts_unavailable",
+        "missing",
+        "duplicate",
+        "definition_mismatch",
+        "stale",
+        "unknown_tree",
+        "unsuccessful",
+    ]
+
+
+class StructuredResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    value: JsonValue
+
+
 class RunExport(RunResult):
     # Ignored rather than forbidden: readers parse exports back, and
     # ``exit_code`` is computed, so a forbidding model rejects its own dump.
@@ -250,6 +278,13 @@ class RunExport(RunResult):
         default=None, max_length=128, exclude_if=lambda value: value is None
     )
     approval_provenance: ApprovalProvenance | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    run_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    verification: list[VerificationCheck] | None = Field(
+        default=None, max_length=128, exclude_if=lambda value: value is None
+    )
+    structured_result: StructuredResult | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 

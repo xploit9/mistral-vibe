@@ -210,6 +210,7 @@ SERVER_METHODS: tuple[str, ...] = (
     "review/revert",
     "review/state",
     "review/turnDiff",
+    "run/validateOutput",
     "runtime/read",
     "session/agent/update",
     "session/approvalPolicy/update",
@@ -346,6 +347,18 @@ absent from the ``initialize`` method list, and a call fails as unknown.
 
 class EmptyResponse(ProtocolModel):
     pass
+
+
+class RunOutputValidationParams(ProtocolModel):
+    output_schema: JsonValue
+    response: str | None = Field(default=None, max_length=256 * 1024)
+
+
+class RunOutputValidationResponse(ProtocolModel):
+    status: Literal[
+        "ready", "valid", "invalid_schema", "invalid_json", "schema_mismatch"
+    ]
+    value: JsonValue = None
 
 
 class EventWatermarkResponse(ProtocolModel):

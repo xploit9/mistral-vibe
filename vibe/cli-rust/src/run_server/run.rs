@@ -68,6 +68,7 @@ impl RunSpec {
             max_tokens: params.max_tokens,
             time_limit: params.time_limit,
             output_dir: params.output_dir.as_deref().map(resolve),
+            output_schema: None,
             system_prompt: None,
             model: None,
             thinking: None,
@@ -240,6 +241,7 @@ fn failed(outcome: RunOutcome, message: String, code: Option<&str>) -> RunReport
         subagents: Vec::new(),
         approval_provenance: None,
         workspace_dir: None,
+        structured_result: None,
     }
 }
 

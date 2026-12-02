@@ -12475,7 +12475,7 @@ async def test_unified_bind_runs_each_subagent_on_the_model_its_profile_selects(
     assert derivation.runtime.issues == []
     assert sorted(
         agent.name for agent in derivation.core_config.capabilities.agent_types
-    ) == ["coder", "reviewer"]
+    ) == ["coder", "explore", "reviewer"]
     routes = {
         profile.agent_type: profile.completion for profile in projection.agent_profiles
     }
@@ -12547,7 +12547,11 @@ async def test_unified_bind_sends_a_subagent_to_the_sessions_own_provider_endpoi
         RestoredPlugins(snapshot=None, checkouts={}), session_id="session-1"
     )
 
-    (profile,) = projection.agent_profiles
+    profile = next(
+        profile
+        for profile in projection.agent_profiles
+        if profile.agent_type == "coder"
+    )
     assert profile.completion is not None
     assert profile.completion.provider is not None
     assert profile.completion.provider.base_url == "http://127.0.0.1:8080/v1"
@@ -12583,7 +12587,9 @@ async def test_unified_runtime_reports_a_subagent_on_a_provider_the_session_lack
 
     derivation = await asyncio.to_thread(context.derive, UnifiedSessionSettings())
 
-    assert derivation.core_config.capabilities.agent_types == []
+    assert [
+        agent.name for agent in derivation.core_config.capabilities.agent_types
+    ] == ["explore"]
     (issue,) = derivation.runtime.issues
     assert issue.file == str(agent)
     assert "Provider 'local' for model 'local-coder' not found" in issue.message
@@ -12673,7 +12679,9 @@ async def test_unified_runtime_reports_a_subagent_whose_model_is_not_allowed(
 
     derivation = await asyncio.to_thread(context.derive, UnifiedSessionSettings())
 
-    assert derivation.core_config.capabilities.agent_types == []
+    assert [
+        agent.name for agent in derivation.core_config.capabilities.agent_types
+    ] == ["explore"]
     (issue,) = derivation.runtime.issues
     assert issue.file == str(agent)
     assert (
@@ -12722,7 +12730,9 @@ async def test_unified_runtime_keeps_an_admin_allowlist_over_a_subagents_own(
 
     derivation = await asyncio.to_thread(context.derive, UnifiedSessionSettings())
 
-    assert derivation.core_config.capabilities.agent_types == []
+    assert [
+        agent.name for agent in derivation.core_config.capabilities.agent_types
+    ] == ["explore"]
     (issue,) = derivation.runtime.issues
     assert issue.file == str(agent)
     assert "is excluded by allowed_models" in issue.message
@@ -12759,7 +12769,7 @@ async def test_unified_runtime_warns_about_a_subagent_model_key_it_does_not_read
     assert [
         agent_type.name
         for agent_type in derivation.core_config.capabilities.agent_types
-    ] == ["reviewer"]
+    ] == ["reviewer", "explore"]
     assert any("declares 'model'" in record.getMessage() for record in caplog.records)
 
 
@@ -12803,7 +12813,7 @@ async def test_unified_runtime_reports_rejected_subagents_and_hands_them_to_the_
         str(unloadable),
         str(oversized),
     ]
-    assert projection.agent_profiles == ()
+    assert [profile.agent_type for profile in projection.agent_profiles] == ["explore"]
     assert sorted(projection.rejected_agent_types, key=lambda r: r.agent_type) == [
         RejectedAgentType(
             agent_type="auditor",
@@ -14581,7 +14591,7 @@ async def test_a_project_subagent_reaches_the_core_configuration(
 
     # Assert
     advertised = derivation.core_config.capabilities.agent_types
-    assert [definition.name for definition in advertised] == ["reviewer"]
+    assert [definition.name for definition in advertised] == ["reviewer", "explore"]
     assert advertised[0].description == "Reviews a diff and reports what it found"
 
     # ...and survives the Host, which is what the model actually reads. Asserting
@@ -14592,7 +14602,7 @@ async def test_a_project_subagent_reaches_the_core_configuration(
         derivation.core_config, adapter_config=derivation.adapter_config
     )
     configured = host._resolved_subagents().template.capabilities.agent_types
-    assert [definition.name for definition in configured] == ["reviewer"]
+    assert [definition.name for definition in configured] == ["reviewer", "explore"]
 
 
 def test_unified_system_instructions_skip_agents_md_docs_when_context_is_disabled(

@@ -480,6 +480,8 @@ mod rpc_contract;
 mod rpc_error_frame;
 #[path = "units/rpc_error_session_busy.rs"]
 mod rpc_error_session_busy;
+#[path = "units/run_claim.rs"]
+mod run_claim;
 #[path = "units/run_export.rs"]
 mod run_export;
 #[path = "units/run_export_subagents.rs"]
@@ -658,6 +660,8 @@ mod trust_folder_keys;
 mod trust_folder_margin;
 #[path = "units/trust_folder_selection.rs"]
 mod trust_folder_selection;
+#[path = "units/verification_policy.rs"]
+mod verification_policy;
 #[path = "units/whats_new_dismiss.rs"]
 mod whats_new_dismiss;
 #[path = "units/worktree.rs"]

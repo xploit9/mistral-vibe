@@ -5,9 +5,11 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from mistralai_vibe_local_harness.vibe._subagents import MAX_DECLARED_AGENT_TYPES
 from tests.conftest import ConfigBuilder, OrchestratorLoader
 from vibe.agents import AgentSafety, AgentType
 from vibe.app_server._agent_types import (
+    BUILTIN_OWNER,
     WORKSPACE_OWNER,
     AgentToolCatalogue,
     AgentTypeRejection,
@@ -15,6 +17,7 @@ from vibe.app_server._agent_types import (
     _route_authority,
     agent_file_issues,
     resolve_agent_types,
+    session_agent_type_sources,
     workspace_agent_rejections,
     workspace_agent_types,
 )
@@ -22,6 +25,7 @@ from vibe.core.agents.manager import AgentManager
 from vibe.core.agents.models import AgentProfile
 from vibe.core.config import VibeConfigSchema
 from vibe.core.config.harness_files import HarnessFilesManager
+from vibe.core.prompts import SystemPrompt
 from vibe.core.tools.models import ToolPermission
 from vibe.core.trusted_folders import trusted_folders_manager
 
@@ -132,35 +136,106 @@ def test_a_project_subagent_is_advertised_and_bound(
     assert resolved.issues == ()
 
 
-def test_the_builtin_explore_subagent_is_not_advertised(
+def test_builtin_explore_binds_a_read_only_child_under_its_declared_name(
     tmp_path: Path, manager_for: ManagerFor
 ) -> None:
-    """*Prepare*: A project defines no agent file at all.
-    *Do*: Resolve the workspace's agent types.
-    *Assert*: Nothing is advertised; the generic child already covers explore.
-    """
-    resolved = resolve_agent_types(
-        workspace_agent_types(manager_for(tmp_path)), _tools()
+    from mistralai_vibe_local_harness.vibe import LocalRuntimeAdapterConfig
+    from mistralai_vibe_local_harness.vibe._host import _core_config
+    from mistralai_vibe_local_harness.vibe._subagents._configuration import (
+        resolve_declared_agent_types,
+        resolve_subagent_configuration,
     )
 
-    assert resolved.definitions == ()
-    assert resolved.profiles == ()
+    manager = manager_for(tmp_path)
+    assert workspace_agent_types(manager) == ()
+    sources = session_agent_type_sources(manager)
+    (source,) = sources
+    assert source.owner == BUILTIN_OWNER
+    resolved = resolve_agent_types(sources, _tools())
+    (advertised,) = resolved.definitions
+    (profile,) = resolved.profiles
+    assert advertised.name == profile.agent_type == "explore"
+    assert advertised.path == profile.profile_path == str(SystemPrompt.EXPLORE.path)
+    assert profile.instructions == SystemPrompt.EXPLORE.read()
+    assert profile.tool_ceiling["file_system.read_file"] == "ask"
+    adapter = LocalRuntimeAdapterConfig(
+        tool_modes={
+            "file_system.read_file": "deny",
+            "file_system.write_file": "allow",
+            "file_system.edit": "allow",
+            "file_system.bash": "allow",
+            "skill.read": "allow",
+        }
+    )
+    root = resolve_subagent_configuration(
+        _core_config("parent"), adapter, materialization_root=tmp_path
+    )
+    bindings = resolve_declared_agent_types(root, adapter, resolved.profiles).bindings
+
+    assert set(bindings) == {None, "explore"}
+    assert bindings[None].adapter_config.tool_modes == adapter.tool_modes
+    child = bindings["explore"]
+    assert not child.integrations_enabled
+    assert not child.inherits_tool_groups
+    assert child.adapter_config.tool_modes == {
+        "file_system.read_file": "deny",
+        "file_system.write_file": "deny",
+        "file_system.edit": "deny",
+        "file_system.bash": "deny",
+        "skill.read": "ask",
+    }
 
 
-def test_an_agent_file_that_shadows_explore_is_advertised(
+def test_an_agent_file_that_shadows_explore_is_advertised_and_bound(
     tmp_path: Path, manager_for: ManagerFor
 ) -> None:
-    """*Prepare*: A project defines its own ``explore.toml``.
-    *Do*: Resolve the workspace's agent types.
-    *Assert*: The user's version is advertised, because they wrote it.
-    """
-    _write_agent(tmp_path, "explore", REVIEWER)
+    path = _write_agent(tmp_path, "explore", REVIEWER)
 
     resolved = resolve_agent_types(
-        workspace_agent_types(manager_for(tmp_path)), _tools()
+        session_agent_type_sources(manager_for(tmp_path)), _tools()
     )
 
-    assert [definition.name for definition in resolved.definitions] == ["explore"]
+    (advertised,) = resolved.definitions
+    (profile,) = resolved.profiles
+    assert advertised.name == profile.agent_type == "explore"
+    assert advertised.path == profile.profile_path == str(path)
+    assert profile.instructions is None
+
+
+def test_an_invalid_explore_override_keeps_its_rejection(
+    tmp_path: Path, manager_for: ManagerFor
+) -> None:
+    path = _write_agent(tmp_path, "explore", REVIEWER + 'system_prompt_id = "absent"\n')
+    manager = manager_for(tmp_path)
+
+    assert session_agent_type_sources(manager) == ()
+    (rejection,) = workspace_agent_rejections(manager)
+    assert rejection.name == "explore"
+    assert rejection.file == str(path)
+    assert "absent" in rejection.reason
+
+
+@pytest.mark.parametrize(
+    "reserved",
+    [
+        frozenset({"explore"}),
+        frozenset(f"plugin-{n}" for n in range(MAX_DECLARED_AGENT_TYPES - 1)),
+    ],
+    ids=["plugin-claims-explore", "agent-catalogue-full"],
+)
+def test_builtin_explore_yields_to_plugin_and_workspace_agents(
+    tmp_path: Path, manager_for: ManagerFor, reserved: frozenset[str]
+) -> None:
+    _write_agent(tmp_path, "reviewer", REVIEWER)
+
+    resolved = resolve_agent_types(
+        session_agent_type_sources(manager_for(tmp_path)), _tools(), reserved=reserved
+    )
+
+    assert [definition.name for definition in resolved.definitions] == ["reviewer"]
+    assert [profile.agent_type for profile in resolved.profiles] == ["reviewer"]
+    assert resolved.issues == ()
+    assert resolved.rejections == ()
 
 
 def test_a_mode_is_not_offered_as_a_subagent(

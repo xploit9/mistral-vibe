@@ -5,10 +5,9 @@ Host is told how to spawn it. A name advertised without a binding is a name the
 model can call and the Runtime cannot answer, so both halves are derived here,
 from the same source, under the same filter.
 
-Two sources reach this module: the agents a plugin ships, and the agents a user
-or a project wrote under an agents directory. They differ only in who owns them,
-which the authority digest records so a child admitted under one owner's
-definition is not mistaken for a child admitted under another's.
+The built-in explorer, plugin agents, and agents written by a user or project
+share this resolver. The authority digest records who owns the profile so a
+child admitted under one owner's definition cannot be mistaken for another's.
 """
 
 from __future__ import annotations
@@ -21,8 +20,8 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
 
-from vibe.core.agents.models import BUILTIN_AGENTS
-from vibe.core.prompts import MissingPromptFileError, load_system_prompt
+from vibe.core.agents.models import BUILTIN_AGENTS, EXPLORE
+from vibe.core.prompts import MissingPromptFileError, SystemPrompt, load_system_prompt
 from vibe.core.tools.models import ToolPermission
 
 if TYPE_CHECKING:
@@ -78,6 +77,7 @@ class AgentToolCatalogue:
 
 WORKSPACE_OWNER = "workspace"
 """Owner label for the agents a user or a project wrote, as opposed to a plugin."""
+BUILTIN_OWNER = "builtin"
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,16 +135,7 @@ class _Report:
 
 
 def workspace_agent_types(agents: AgentManager) -> tuple[AgentTypeSource, ...]:
-    """The subagents a user or a project wrote, in discovery order.
-
-    Built-in subagents are left out. ``get_subagents`` reports ``explore``
-    alongside the workspace's own, and the harness already spawns a generic
-    child with the parent's tools and the instructions its spawn gives, so
-    advertising it again would put a second name on behaviour a bare spawn
-    already has. The test is on the profile rather than on its name, because a
-    file named ``explore.toml`` replaces the built-in entry and a user who
-    writes that file is asking for their version.
-    """
+    """The subagents a user or a project wrote, in discovery order."""
     sources: list[AgentTypeSource] = []
     for profile in agents.get_subagents():
         if BUILTIN_AGENTS.get(profile.name) is profile:
@@ -168,6 +159,27 @@ def workspace_agent_types(agents: AgentManager) -> tuple[AgentTypeSource, ...]:
             )
         )
     return tuple(sources)
+
+
+def session_agent_type_sources(agents: AgentManager) -> tuple[AgentTypeSource, ...]:
+    sources = workspace_agent_types(agents)
+    if agents.available_agents.get(EXPLORE.name) is not EXPLORE:
+        return sources
+    # Discovery retains the built-in after a broken override. Keep the existing
+    # spawn error for that file instead of silently using another profile.
+    if any(failure.name == EXPLORE.name for failure in agents.load_failures):
+        return sources
+    path = SystemPrompt.EXPLORE.path
+    return (
+        *sources,
+        AgentTypeSource(
+            name=EXPLORE.name,
+            profile=EXPLORE,
+            path=path,
+            owner=BUILTIN_OWNER,
+            source_name=path.name,
+        ),
+    )
 
 
 def workspace_agent_rejections(agents: AgentManager) -> tuple[AgentTypeRejection, ...]:
@@ -213,7 +225,8 @@ def resolve_agent_types(
     come from one owner and the child would run on the other owner's profile and
     ceiling, and Core validates agent types for the whole configuration, so a
     duplicate can invalidate every other agent rather than just these two. A
-    source that lands on a reserved name is dropped and reported.
+    conflicting workspace source is dropped and reported. The built-in explorer
+    yields to a reserved name or a full catalogue.
     """
     definitions: list[RustAgentTypeDefinition] = []
     profiles: list[DeclaredAgentTypeProfile] = []
@@ -221,7 +234,17 @@ def resolve_agent_types(
     permission_resolvers: dict[str, PermissionResolver] = {}
 
     for source in sources:
-        if source.name in reserved:
+        if source.profile is EXPLORE:
+            from mistralai_vibe_local_harness.vibe._subagents import (
+                MAX_DECLARED_AGENT_TYPES,
+            )
+
+            if (
+                source.name in reserved
+                or len(definitions) + len(reserved) >= MAX_DECLARED_AGENT_TYPES
+            ):
+                continue
+        elif source.name in reserved:
             report.reject(source, "an installed plugin already declares that name")
             continue
         accepted, instructions = _accepted_instructions(source, report)
@@ -437,6 +460,7 @@ def _validation_reason(error: ValidationError) -> str:
 
 
 __all__ = [
+    "BUILTIN_OWNER",
     "WORKSPACE_OWNER",
     "AgentToolCatalogue",
     "AgentTypeRejection",
@@ -445,6 +469,7 @@ __all__ = [
     "agent_file_issues",
     "agent_instructions",
     "resolve_agent_types",
+    "session_agent_type_sources",
     "workspace_agent_rejections",
     "workspace_agent_types",
 ]

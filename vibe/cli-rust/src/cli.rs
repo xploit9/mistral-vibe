@@ -129,6 +129,31 @@ pub struct Cli {
     #[arg(long, requires = "output_dir")]
     pub verification_receipts: Option<PathBuf>,
 
+    /// Require a successful receipt for this gate and command definition. Repeat for more gates.
+    #[arg(long, value_name = "GATE@SHA256", requires = "verification_receipts")]
+    pub require_verification: Vec<crate::run_export::VerificationRequirement>,
+
+    /// Claim --output-dir for this worker run. A claimed directory admits one launch.
+    #[arg(long, value_name = "ID", requires = "output_dir")]
+    pub run_id: Option<crate::run_export::RunId>,
+
+    /// Read a claimed run's status as JSON without launching an agent.
+    #[arg(
+        long,
+        value_name = "DIR",
+        conflicts_with_all = ["prompt", "prompt_file", "setup", "output_dir", "verification_fingerprint"]
+    )]
+    pub run_status: Option<PathBuf>,
+
+    /// Ask for JSON and require the final answer to pass this local JSON Schema.
+    #[arg(
+        long,
+        value_name = "PATH",
+        requires = "output_dir",
+        conflicts_with = "agent_socket"
+    )]
+    pub output_schema: Option<PathBuf>,
+
     /// Print the Git worktree fingerprint used by verification receipts and exit.
     #[arg(long, conflicts_with_all = ["prompt", "prompt_file", "setup", "output_dir"])]
     pub verification_fingerprint: bool,
@@ -356,6 +381,7 @@ pub struct HeadlessOptions {
     pub max_tokens: Option<u64>,
     pub time_limit: Option<f64>,
     pub output_dir: Option<PathBuf>,
+    pub output_schema: Option<serde_json::Value>,
     pub system_prompt: Option<String>,
     pub model: Option<String>,
     pub thinking: Option<String>,
@@ -394,6 +420,8 @@ impl Cli {
             &mut self.prompt_file,
             &mut self.system_prompt_file,
             &mut self.verification_receipts,
+            &mut self.output_schema,
+            &mut self.run_status,
         ] {
             if let Some(path) = slot.as_mut() {
                 *path = resolve_invocation_path(path, invocation_cwd);
@@ -520,6 +548,12 @@ impl Cli {
             return Err("No prompt provided for programmatic mode".to_owned());
         }
         let session = self.headless_session()?;
+        crate::run_export::validate_verification_requirements(&self.require_verification)?;
+        let output_schema = self
+            .output_schema
+            .as_deref()
+            .map(crate::headless::read_output_schema)
+            .transpose()?;
         let start_model = self.start_model()?;
         let system_prompt = self
             .system_prompt_file
@@ -536,6 +570,7 @@ impl Cli {
             max_tokens: self.max_tokens,
             time_limit: self.time_limit,
             output_dir: self.output_dir.clone(),
+            output_schema,
             system_prompt,
             model: start_model.model,
             thinking: start_model.thinking,

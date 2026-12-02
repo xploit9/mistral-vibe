@@ -9,17 +9,27 @@ mod journal;
 mod model;
 mod receipts;
 mod redact;
+mod run_claim;
 mod subagents;
+mod verification_policy;
 
-pub use journal::{copy_journal, copy_subagent_journals, write_run_export};
+pub use journal::{
+    check_export_destination, copy_journal, copy_subagent_journals, write_run_export,
+};
 pub use model::{
     turn_stop_from_turn, ApprovalPolicy, ApprovalProvenance, ApprovalSource, RunError, RunExport,
     RunLimits, RunOutcome, RunReport, RunResult, RunSubagent, RunSubagentStatus, RunUsage,
-    RunWarning, SubagentReport, TurnStop, VerificationFreshness, VerificationReceipt,
+    RunWarning, StructuredResult, SubagentReport, TurnStop, VerificationFreshness,
+    VerificationReceipt,
 };
 pub use receipts::{read_verification_receipts, verification_tree_fingerprint};
 pub use redact::redact_config;
+pub use run_claim::{claim_run, read_run_status, RunId, RunStatus, RUN_CLAIM_FILENAME};
 pub use subagents::export_subagents;
+pub use verification_policy::{
+    evaluate_verification, validate_verification_requirements, VerificationCheck,
+    VerificationRequirement, VerificationStatus,
+};
 
 pub const EXPORT_FILENAME: &str = "export.json";
 pub const JOURNAL_DIRNAME: &str = "session";

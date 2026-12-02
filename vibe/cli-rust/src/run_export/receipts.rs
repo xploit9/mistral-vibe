@@ -13,7 +13,7 @@ use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use super::model::{VerificationFreshness, VerificationReceipt};
 
 const MAX_RECEIPT_BYTES: u64 = 64 * 1024;
-const MAX_RECEIPTS: usize = 128;
+pub(super) const MAX_RECEIPTS: usize = 128;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -28,20 +28,9 @@ struct ReceiptClaim {
 
 impl ReceiptClaim {
     fn valid(&self) -> bool {
-        let id = self.gate_id.as_bytes();
-        let digest = |value: &str| {
-            value.len() == 64
-                && value
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
-        };
-        id.len() <= 128
-            && id.first().is_some_and(u8::is_ascii_alphanumeric)
-            && id
-                .iter()
-                .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(b))
-            && digest(&self.command_definition_digest)
-            && digest(&self.checked_tree_fingerprint)
+        valid_gate_id(&self.gate_id)
+            && valid_digest(&self.command_definition_digest)
+            && valid_digest(&self.checked_tree_fingerprint)
             && OffsetDateTime::parse(&self.checked_at, &Rfc3339).is_ok()
     }
 
@@ -62,6 +51,22 @@ impl ReceiptClaim {
             freshness,
         }
     }
+}
+
+pub(super) fn valid_gate_id(value: &str) -> bool {
+    let id = value.as_bytes();
+    id.len() <= 128
+        && id.first().is_some_and(u8::is_ascii_alphanumeric)
+        && id
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(b))
+}
+
+pub(super) fn valid_digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
 }
 
 /// Load claims from a regular JSON file. Never interpret a claim as a command.

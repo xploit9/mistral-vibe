@@ -40,6 +40,7 @@ pub(super) struct RunState {
     pub(super) session_id: Option<String>,
     pub(super) workspace_dir: Option<std::path::PathBuf>,
     pub(super) collect_approval_provenance: bool,
+    pub(super) capture_model_answer: bool,
     pub(super) turn_id: Option<String>,
     pub(super) config: Option<Value>,
     pub(super) usage_baseline: UsageBaseline,
@@ -59,6 +60,7 @@ pub async fn drive(
 ) -> RunReport {
     let state = Arc::new(Mutex::new(RunState {
         collect_approval_provenance: options.output_dir.is_some(),
+        capture_model_answer: options.output_schema.is_some(),
         ..Default::default()
     }));
     let mut work = crate::work::spawn_daemon(
@@ -162,6 +164,7 @@ pub async fn drive(
         stop_reason,
         error,
         final_response,
+        options.output_schema.as_ref(),
         grace_ends,
     )
     .await;

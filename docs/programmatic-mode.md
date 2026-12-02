@@ -58,7 +58,7 @@ When using `--prompt`, you can specify additional options:
 - **`--prompt-file PATH`**: Read the prompt from a file instead of `--prompt`. With `-p` and no text, the prompt is read from stdin.
 - **`--system-prompt-file PATH`**: Replace Vibe's own instructions in the system prompt, and the agent's, with the file's text. The harness's general guidance still comes first, and the project context, `AGENTS.md` files and tool instructions still follow it. An empty or unreadable file is a usage error.
 - **`--time-limit SECONDS`**: Stop the run after this many seconds. The active turn and its tool processes are stopped, and the session can be resumed with `--resume`. SIGTERM stops a run the same way.
-- **`--output-dir DIR`**: Write `DIR/export.json` and copy the session journal to `DIR/session/`, whichever way the run ends. The export records the Vibe version, the effective config (header and environment values redacted), token usage, cost, the number of model calls the agent made (`steps`), the stop reason and the outcome. When the session had config issues, such as a skill or a config file it could not load, the export lists them under `warnings`, each as `{"message": str, "source": str | null}`, where `source` names the file or skill it is about; the field is left out when there are none, and the run goes on regardless. Usage, cost and `steps` count this run only, also on a resumed session, while the copied journal holds the whole session. Only an argument the parser itself rejects (an unknown flag, a malformed value) exits 1 without an export.
+- **`--output-dir DIR`**: Write `DIR/export.json` and copy the session journal to `DIR/session/`, whichever way the run ends. The export records the Vibe version, the effective config (header and environment values redacted), token usage, cost, the number of model calls the agent made (`steps`), the stop reason and the outcome. When the session had config issues, such as a skill or a config file it could not load, the export lists them under `warnings`, each as `{"message": str, "source": str | null}`, where `source` names the file or skill it is about; the field is left out when there are none, and the run goes on regardless. Usage, cost and `steps` count this run only, also on a resumed session, while the copied journal holds the whole session. Parser errors exit 1 before writing an export. With `--run-id`, the run must claim its directory before it can write there.
 
 Completion budgets include provider-reported usage from every discarded
 provider-accepted attempt, including a nonretryable failure. The in-context
@@ -94,6 +94,35 @@ Wait for the process exit to confirm the outcome and that export writing has
 finished. An invalid invocation rejected by the parser or an abrupt process
 kill can end without a final event.
 
+## Supervised worker runs
+
+Give each job a dedicated output directory on a local filesystem. Pass the
+same directory and run ID when retrying its invocation.
+
+```bash
+vibe --prompt-file task.md --output events --output-dir jobs/build-42 --run-id build-42
+vibe --run-status jobs/build-42
+```
+
+The first invocation publishes `run-claim.json` before it connects to the app
+server. A retry targeting that directory exits before calling the model.
+The claim remains after the worker exits. A new job uses a separate directory.
+Keep the directory available and use the same CLI version across launchers
+sharing it.
+
+`--run-status DIR` reads a JSON status object without starting a session.
+`unsettled` means there is a claim and the matching final export has yet to
+appear. This includes an interrupted process that left no final export.
+`settled` adds the originating `session_id`, `outcome` and `exit_code`.
+Malformed or mismatched files make the status command fail. Its own exit code
+reports whether reading status succeeded.
+
+For runs with a claim, required receipts or an output schema, Vibe tries to
+publish the export before emitting `run.finished`. An export write failure
+returns exit 2. Store run directories outside a worktree that Vibe fingerprints,
+or under an ignored path. Keep these directories and the receipt writer under
+the supervisor's control.
+
 ## Verification receipts and approvals
 
 Use `vibe --workdir REPO --verification-fingerprint` to fingerprint the visible
@@ -109,11 +138,38 @@ visible at export time. Stale and unknown receipts retain the supplied exit
 status. The CLI does not run the supplied checks. Fingerprints cover Git-tracked
 and nonignored untracked files. A match establishes equality in that scope.
 
+Repeat `--require-verification GATE_ID@SHA256` to make checked receipts a
+condition of success. Each gate must have exactly one receipt, the reviewed
+command definition digest (64 lowercase hex digits), a matching final
+worktree fingerprint and exit status 0. The export's `verification` array
+records the verdict for each required gate. A completed turn with an unmet
+gate returns `verification_failed`. These receipts are assertions from your
+check runner. Give that runner control of the receipt file and verify the
+command definition before pinning its digest.
+
 When available, `approval_provenance` summarizes approval decisions by source
 and the policy active at the snapshot. For the local runtime it covers recorded
 effects in this run's turn. For the target runtime it covers callbacks settled
 by this session’s approval gate. Null execution capability flags mean the
 backend supplied no enforcement guarantee.
+
+## Structured results
+
+```bash
+vibe -p "Summarize the changes" --output events --output-dir report --output-schema report.schema.json
+```
+
+The CLI preflights a caller-supplied Draft 2020-12 JSON Schema up to 64 KiB
+before starting the session and includes it in the model input. References
+must resolve within the schema document. Vibe validates the committed final
+model answer as a single JSON value up to 256 KiB. Text around the value,
+Markdown fences, duplicate object keys and schema violations fail validation.
+
+Read the accepted value from `export.json` at `structured_result.value`.
+The output format still controls stdout, so a streamed draft remains visible
+before validation. Invalid schemas fail with exit 1 before making a model
+call. A completed turn with an invalid answer exits 3 as `invalid_result`
+and includes a reason code. This flag is for local CLI runs.
 
 ## Exit codes
 
@@ -121,8 +177,9 @@ backend supplied no enforcement guarantee.
 | --- | --- | --- |
 | `0` | `finished` | The agent finished. |
 | `1` | `usage_error`, `config_error` | The run could not start as asked. |
-| `2` | `infrastructure_failure` | The model API (after retries) or the runtime failed. |
+| `2` | `infrastructure_failure` | The model API (after retries), runtime, or required export failed. |
 | `3` | `turn_limit`, `token_limit`, `price_limit`, `deadline`, `terminated`, `length`, `refusal` | The agent stopped without finishing; score what it left. `length` means the conversation or the last answer hit a model token limit: the context window, or the output-token cap (`agent_max_output_tokens`, else the model's `max_output_tokens` where the provider requires a cap). An answer cut off at the output cap is first discarded and asked for again, up to `output_limit_retries` times (6 by default). `refusal` means the model declined to answer. |
+| `3` | `verification_failed`, `invalid_result` | A completed turn failed a required receipt or structured output contract. |
 | `4` | `aborted` | The `--agent-socket` server aborted the run (experimental, see below); `error.message` in `export.json` is the server's message. |
 
 `vibe -p` exits only after its app-server process has, however the run ends.

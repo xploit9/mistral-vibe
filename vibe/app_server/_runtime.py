@@ -38,8 +38,8 @@ from vibe.app_server._agent_types import (
     AgentTypeSource,
     agent_file_issues,
     resolve_agent_types,
+    session_agent_type_sources,
     workspace_agent_rejections,
-    workspace_agent_types,
 )
 from vibe.app_server._cached_layers import (
     OIDC_TENANT_UNRESOLVED,
@@ -345,6 +345,18 @@ def _agent_profile_prompt(
         )
 
 
+_DELEGATION_INSTRUCTIONS = """\
+## Delegation in Vibe
+
+Honor requests to work solo. Keep small or dependent tasks in the main session.
+Use a declared read-only agent such as Vibe's bundled `explore` for broad
+codebase investigation when one is available. Give each subagent a clear
+objective and expected result. Assign non-overlapping edit scopes when
+delegating changes. Verify subagent results in the main session before
+delivering the work.
+"""
+
+
 _DESKTOP_FILE_LINK_INSTRUCTIONS = """\
 ## Local Desktop file references
 
@@ -444,6 +456,8 @@ def _build_unified_system_instructions(  # noqa: PLR0913 - one input per prompt 
         background_processes=background_processes,
         command_environment=command_environment,
     )
+    if base is None and config.enable_subagents:
+        instructions = f"{instructions}\n\n{_DELEGATION_INSTRUCTIONS.strip()}"
     if local_desktop:
         instructions = f"{instructions}\n\n{_DESKTOP_FILE_LINK_INSTRUCTIONS.strip()}"
     if extra:
@@ -2194,9 +2208,9 @@ class HarnessProcess:
             # the same files against the same catalogue, so the names the model
             # reads are the names the Host can spawn.
             plugin_agents = session_plugins.materialized.resolution.agents
-            workspace_types = workspace_agent_types(agent_view)
+            session_agent_sources = session_agent_type_sources(agent_view)
             agent_types = resolve_agent_types(
-                workspace_types,
+                session_agent_sources,
                 AgentToolCatalogue(
                     available=frozenset(available_tools),
                     permission_of=lambda name: (
@@ -2293,7 +2307,7 @@ class HarnessProcess:
                 smart_approve_in_app_server=smart_approve_in_app_server,
                 # Plugin types last: a plugin keeps a name a workspace agent also claims.
                 child_models=_child_models(
-                    (*workspace_types, *plugin_agent_sources(plugin_agents)),
+                    (*session_agent_sources, *plugin_agent_sources(plugin_agents)),
                     child_model,
                 ),
                 core_config=RustHarnessConfig(
@@ -2919,7 +2933,7 @@ class HarnessProcess:
             builtin_plugin_roots=self._builtin_plugin_roots,
             # Read per bind for the same reason as the catalogue above: an
             # agent file edited mid-session reaches the next bind.
-            agent_types=lambda: workspace_agent_types(agents),
+            agent_types=lambda: session_agent_type_sources(agents),
             agent_rejections=lambda: workspace_agent_rejections(agents),
             sandbox_skills=self._sandbox_skills,
             client_tool_groups=self._client_tool_groups,

@@ -221,6 +221,10 @@ vibe --disabled-tools TOOL          # Disable specific tools (repeatable)
 vibe --output text|json|streaming|events # Output format (programmatic mode)
 vibe --verification-fingerprint    # Print the current Git worktree fingerprint and exit
 vibe --verification-receipts PATH   # Include checked-tree claims in --output-dir export
+vibe --require-verification GATE@SHA256 # Require a matching successful receipt; repeatable
+vibe --run-id ID --output-dir DIR    # Claim a dedicated output directory before launching
+vibe --run-status DIR                # Inspect an admitted run without launching a session
+vibe --output-schema PATH --output-dir DIR # Preflight a local JSON Schema and validate the answer
 ```
 
 `--output events` emits versioned `run.started`, `session.ready`, `turn.started`
