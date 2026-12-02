@@ -207,6 +207,20 @@ orchestrator copies. Child-only values, such as child session logging, are
 written to the copied override layer rather than persisted into the parent's
 TOML.
 
+## Advisor
+
+`advisor_model` selects a separate model alias for advice. For example,
+`advisor_model = "mistral-large-4-0"` makes Mistral Large 4 available to advise
+new sessions. Use `/advisor` to pick a saved or session-only choice, or
+`/advisor off` to disable it. The active model still runs the session.
+
+The main agent chooses when to consult, such as before a consequential
+decision or after a repeated failure. The advisor receives the question and
+relevant evidence in the brief. It replies through a separate child session
+with tool actions and integrations denied. Consultations use the advisor
+model's provider and count toward the session family's usage. The subagent
+switch and available-model policy apply to the advisor.
+
 ## Settings Vibe does not use
 
 `VibeConfigSchema.check_layer_keys` checks the keys of the user TOML, a

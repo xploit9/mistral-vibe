@@ -4,6 +4,7 @@ from collections.abc import Iterable, Sequence
 import hashlib
 from typing import Literal, NamedTuple
 
+from vibe.app_server._advisor import advisor_model_alias
 from vibe.app_server._skill_toggles import SkillToggles
 from vibe.app_server.config import (
     AudioProviderView,
@@ -110,6 +111,7 @@ def project_config_view(
             route_facts=active_facts,
         ),
         active_model_pinned=active_model_pinned,
+        advisor_model=advisor_model_alias(config),
         images_supported=active_model.supports_images or describable,
         awaiting_experiment_model=awaiting_experiment_model,
         # The configured default, never the active model: clients render it as

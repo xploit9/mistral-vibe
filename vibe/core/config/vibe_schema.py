@@ -925,6 +925,10 @@ class VibeConfigSchema(ConfigSchema):  # noqa: PLR0904 - the effective config re
 
     # Models
     active_model: Annotated[str, WithReplaceMerge()] = UNPINNED_ACTIVE_MODEL
+    advisor_model: Annotated[str, WithReplaceMerge()] = Field(
+        default="",
+        description="Model alias for independent advice. An empty value turns the advisor off.",
+    )
     # Other names for catalog models (model ID -> names), populated at runtime
     # by the model catalog layer: a pin on one of them selects that model.
     catalog_model_aliases: Annotated[dict[str, list[str]], WithReplaceMerge()] = Field(

@@ -1,7 +1,4 @@
-//! `/model` picker state: a leading Default
-//! (unpinned) row plus one row per configured model, current row marked, no live
-//! preview. A `/` fuzzy filter narrows the rows. A pick chains straight into
-//! `/thinking`, which writes both at once.
+//! Searchable `/model` and `/advisor` picker with a leading Default or Off row.
 
 use std::cmp::Reverse;
 use std::sync::Arc;
@@ -16,24 +13,46 @@ use crate::option_list::Click;
 use crate::search_field::{self, Press};
 use crate::selection::RegionId;
 use crate::server::Client;
-use crate::thinking_picker::{self, ModelPick, THINKING_LEVELS};
+use crate::thinking_picker::{self, ModelPick};
 use crate::utils::fuzzy;
 
+mod advisor;
 mod catalog_check;
+mod runtime;
+pub use advisor::{advisor_alias, command as advisor_command};
 pub use catalog_check::CHECKING_LABEL;
+pub use runtime::apply_runtime;
 
 /// Alias persisted for the Default (unpinned) row.
 pub const UNPINNED_ACTIVE_MODEL: &str = "";
 
 /// Label of the Default row, and its search text.
 pub const DEFAULT_LABEL: &str = "Default";
+/// Label of the advisor's disabled row, and its search text.
+pub const OFF_LABEL: &str = "Off";
 /// Row shown when the filter matches nothing.
 pub const NO_MATCHES_LABEL: &str = "No matching models";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Model,
+    Advisor,
+}
+
+impl Mode {
+    pub fn default_label(self) -> &'static str {
+        match self {
+            Self::Model => DEFAULT_LABEL,
+            Self::Advisor => OFF_LABEL,
+        }
+    }
+}
 
 /// One visible row of the picker.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Row {
-    /// The unpinned Default entry.
+    /// The unpinned Default entry or the advisor's Off entry.
     Default,
     /// A model of `ModelPicker::models`.
     Model(usize),
@@ -51,6 +70,12 @@ impl Row {
 pub enum Event {
     /// Runtime returned by `config/write`.
     Written(Value),
+    /// Answer to an advisor write, with the requested alias and scope.
+    AdvisorWritten {
+        response: Value,
+        requested: String,
+        scope: Scope,
+    },
     /// The write failed; the message names the field and the server's reason.
     Failed(String),
     /// The catalog check opening the picker answered, whatever its outcome.
@@ -61,6 +86,11 @@ pub enum Event {
 pub fn apply_event(app: &mut App, event: Event) {
     match event {
         Event::Written(runtime) => event_handler::apply_runtime_value(app, &runtime),
+        Event::AdvisorWritten {
+            response,
+            requested,
+            scope,
+        } => advisor::written(app, &response, &requested, scope),
         Event::Failed(message) => crate::notices::inline(app, Severity::Error, &message),
         Event::Checked => {
             app.model_picker.checks_in_flight = app.model_picker.checks_in_flight.saturating_sub(1);
@@ -68,16 +98,16 @@ pub fn apply_event(app: &mut App, event: Event) {
     }
 }
 
-/// Hand the highlighted model to the thinking picker, opened at once on its
-/// levels; nothing is written until that picker commits or is dismissed. A
-/// model that cannot be resolved has no levels to offer and is written alone.
+/// Apply an advisor pick immediately, or hand a model pick to the thinking picker.
 pub fn select(app: &mut App, client: &Arc<Client>, scope: Scope) {
     let Some(alias) = selected_alias(app) else {
         return;
     };
     let searched = !app.model_picker.search.query.trim().is_empty();
-    app.model_picker.open = false;
-    app.model_picker.search = search_field::Search::default();
+    cancel(app);
+    if app.model_picker.mode == Mode::Advisor {
+        return advisor::commit(app, client, &alias, scope);
+    }
     let target = match alias.as_str() {
         UNPINNED_ACTIVE_MODEL => app.model_picker.default_alias.clone(),
         _ => alias.clone(),
@@ -106,14 +136,21 @@ pub fn select(app: &mut App, client: &Arc<Client>, scope: Scope) {
 /// Open the picker highlighted on the current choice, and check the catalog
 /// for models a plan upgrade unlocked.
 pub fn open(app: &mut App, client: &Arc<Client>) {
+    open_mode(app, client, Mode::Model);
+}
+
+fn open_mode(app: &mut App, client: &Arc<Client>, mode: Mode) {
+    app.model_picker.mode = mode;
     app.model_picker.search = search_field::Search::default();
     app.model_picker.list = crate::option_list::OptionList::new(current_index(app));
     app.model_picker.open = true;
-    crate::model_selection::opened(app, crate::model_selection::Picker::Model);
+    if mode == Mode::Model {
+        crate::model_selection::opened(app, crate::model_selection::Picker::Model);
+    }
     catalog_check::start(app, client);
 }
 
-/// Pre-selected row: the current choice's row, else `0` (Default).
+/// Pre-selected row: the current choice's row, else the leading row.
 fn current_index(app: &App) -> usize {
     let current = current_row(app);
     rows(app)
@@ -122,23 +159,25 @@ fn current_index(app: &App) -> usize {
         .unwrap_or(0)
 }
 
-/// The current choice's row: Default when unpinned, else the pinned model's.
+/// The current choice's row in the open mode, if available in the catalogue.
 pub fn current_row(app: &App) -> Option<Row> {
-    match app.model_picker.is_pinned {
-        false => Some(Row::Default),
-        true => model_index(app).map(Row::Model),
-    }
-}
-
-/// Index into `models` of the currently active alias, if any.
-fn model_index(app: &App) -> Option<usize> {
-    app.model_picker
+    let picker = &app.model_picker;
+    let alias = match picker.mode {
+        Mode::Model if !picker.is_pinned => return Some(Row::Default),
+        Mode::Model => picker.current_model.as_str(),
+        Mode::Advisor => match picker.advisor_model.as_deref()? {
+            "" => return Some(Row::Default),
+            alias => alias,
+        },
+    };
+    picker
         .models
         .iter()
-        .position(|m| m.alias == app.model_picker.current_model)
+        .position(|m| m.alias == alias)
+        .map(Row::Model)
 }
 
-/// The visible rows: with an empty query the Default row then every model in
+/// The visible rows: with an empty query the leading row then every model in
 /// config order; with a query the matches, best fuzzy score first, or a single
 /// note row when nothing matches.
 pub fn rows(app: &App) -> Vec<Row> {
@@ -149,7 +188,7 @@ pub fn rows(app: &App) -> Vec<Row> {
         return rows;
     }
     let mut scored: Vec<(i64, Row)> = Vec::new();
-    if let Some(score) = fuzzy::score(query, DEFAULT_LABEL) {
+    if let Some(score) = fuzzy::score(query, app.model_picker.mode.default_label()) {
         scored.push((score, Row::Default));
     }
     scored.extend(
@@ -187,7 +226,7 @@ pub fn navigate(app: &mut App, down: bool) {
     });
 }
 
-/// The alias to persist for the highlighted row (`""` for Default); none on the no-match note.
+/// Alias for the highlighted row (`""` for Default or Off); none on the no-match note.
 pub fn selected_alias(app: &App) -> Option<String> {
     match rows(app).get(app.model_picker.list.selected())? {
         Row::Model(i) => Some(app.model_picker.models[*i].alias.clone()),
@@ -237,62 +276,4 @@ pub fn mouse(app: &mut App, event: MouseEvent, client: &Arc<Client>) {
     if matches!(click, Some(Click::Confirm(_))) {
         select(app, client, Scope::Saved);
     }
-}
-
-/// Refresh the model snapshot from a `runtime/read`/`runtime/updated` value
-/// (shape `{runtime: {config: {...}}}`), so the picker reflects live config.
-pub fn apply_runtime(app: &mut App, response: &Value) {
-    let Some(config) = crate::server::RuntimeSnapshot::config(response) else {
-        return;
-    };
-    let highlighted = app.model_picker.open.then(|| selected_alias(app)).flatten();
-    app.model_picker.has_locked_models = config.models.iter().any(|m| m.requires.is_some());
-    let models: Vec<ModelOption> = config.models.into_iter().filter_map(model_option).collect();
-    let alias = config.default_model_alias;
-    app.model_picker.default_display_name = models
-        .iter()
-        .find(|model| model.alias == alias)
-        .map_or_else(|| alias.clone(), |model| model.display_name.clone());
-    app.model_picker.models = models;
-    app.model_picker.current_model = config.active_model.map(|m| m.alias).unwrap_or_default();
-    app.model_picker.is_pinned = config.active_model_pinned;
-    app.model_picker.default_alias = alias;
-    if app.model_picker.open {
-        keep_highlight(app, highlighted.as_deref());
-    }
-}
-
-/// After the list changed under the open picker, highlight the row that was highlighted, or the nearest one.
-fn keep_highlight(app: &mut App, alias: Option<&str>) {
-    let rows = rows(app);
-    let index = rows.iter().position(|row| match row {
-        Row::Default => alias == Some(UNPINNED_ACTIVE_MODEL),
-        Row::Model(i) => alias == Some(app.model_picker.models[*i].alias.as_str()),
-        Row::Note => false,
-    });
-    let selected = app.model_picker.list.selected();
-    match index {
-        Some(index) => app.model_picker.list.highlight(index),
-        None if selected >= rows.len() => {
-            app.model_picker.list.select(rows.len().saturating_sub(1))
-        }
-        None => {}
-    }
-}
-
-fn model_option(model: crate::server::ModelView) -> Option<ModelOption> {
-    if model.alias.is_empty() || model.requires.is_some() {
-        return None;
-    }
-    // Older servers omit the per-model set; fall back to the canonical five (ADR 0014).
-    let thinking_levels = match model.thinking_levels.is_empty() {
-        true => THINKING_LEVELS.iter().map(|it| it.to_string()).collect(),
-        false => model.thinking_levels,
-    };
-    Some(ModelOption {
-        display_name: model.display_name.unwrap_or_else(|| model.alias.clone()),
-        alias: model.alias,
-        thinking: model.thinking.unwrap_or_default(),
-        thinking_levels,
-    })
 }

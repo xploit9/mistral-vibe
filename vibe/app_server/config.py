@@ -89,6 +89,7 @@ class ProxySettingsView(ProtocolModel):
 
 class ConfigView(ProtocolModel):
     active_model: ModelConfigView
+    advisor_model: str = ""
     # Whether the user has pinned a specific model, vs. the "default" (unpinned)
     active_model_pinned: bool
     # Wider than `active_model.supports_images`, which stays a per-model fact:

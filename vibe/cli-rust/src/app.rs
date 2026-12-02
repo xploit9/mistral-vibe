@@ -591,11 +591,13 @@ pub struct ModelOption {
     pub thinking_levels: Vec<String>,
 }
 
-/// `/model` picker state (a bottom-app).
+/// `/model` and `/advisor` picker state (a bottom-app).
 #[derive(Default)]
 pub struct ModelPicker {
     /// While set the picker replaces the input box: title, option list, hint.
     pub open: bool,
+    /// Whether the picker selects the active model or the advisor.
+    pub mode: crate::model_picker::Mode,
     /// Highlighted visible row and the viewport.
     pub list: crate::option_list::OptionList<crate::option_list::MultiAction>,
     /// The `/` fuzzy filter over the rows; empty shows every model.
@@ -604,6 +606,8 @@ pub struct ModelPicker {
     pub models: Vec<ModelOption>,
     /// The active model's alias (`activeModel.alias`).
     pub current_model: String,
+    /// The advisor alias (`advisorModel`), empty when off and absent on older servers.
+    pub advisor_model: Option<String>,
     /// Whether the active model is pinned (`activeModelPinned`); unpinned = Default.
     pub is_pinned: bool,
     /// Display name of the default model, shown in the Default row hint.

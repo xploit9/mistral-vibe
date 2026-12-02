@@ -3,6 +3,7 @@
 use crossterm::event::KeyCode;
 use serde_json::{json, Value};
 use vibe_rs::app::App;
+use vibe_rs::commands::Feature;
 use vibe_rs::config_write::Scope;
 use vibe_rs::model_picker::{self, Row};
 use vibe_rs::thinking_picker::{self, ModelPick};
@@ -131,6 +132,50 @@ fn a_pinned_model_opens_highlighted_and_marked_current() {
     assert_eq!(app.model_picker.list.selected(), 2);
     assert_eq!(model_picker::current_row(&app), Some(Row::Model(1)));
     assert_eq!(model_picker::selected_alias(&app).as_deref(), Some("large"));
+}
+
+#[test]
+fn advisor_selection() {
+    let mut app = app_on(0);
+    assert!(!Feature::Advisor.is_on(&app));
+
+    let mut runtime = runtime_locking(true);
+    let config = &mut runtime["runtime"]["config"];
+    config["advisorModel"] = json!("legacy");
+    config["activeModelPinned"] = json!(true);
+    model_picker::apply_runtime(&mut app, &runtime);
+    assert!(Feature::Advisor.is_on(&app));
+
+    model_picker::advisor_command(&mut app, &stub(), "");
+    assert_eq!(model_picker::current_row(&app), Some(Row::Model(1)));
+    assert_eq!(
+        model_picker::selected_alias(&app).as_deref(),
+        Some("legacy")
+    );
+    assert_eq!(model_picker::advisor_alias(&app, "legacy"), Some("legacy"));
+    assert_eq!(model_picker::advisor_alias(&app, "large"), None);
+
+    type_query(&mut app, "off");
+    assert_eq!(model_picker::rows(&app), vec![Row::Default]);
+    let picked = model_picker::selected_alias(&app);
+    assert_eq!(picked.as_deref(), Some(""));
+    assert_eq!(picked.as_deref(), model_picker::advisor_alias(&app, "off"));
+    select(&mut app, Scope::Saved);
+    assert!(!app.model_picker.open);
+    assert!(!app.thinking_picker.open);
+
+    runtime["runtime"]["config"]["advisorModel"] = json!("");
+    model_picker::apply_runtime(&mut app, &runtime);
+    model_picker::advisor_command(&mut app, &stub(), "");
+    assert_eq!(model_picker::current_row(&app), Some(Row::Default));
+    assert_eq!(app.model_picker.list.selected(), 0);
+
+    model_picker::open(&mut app, &stub());
+    assert_eq!(model_picker::current_row(&app), Some(Row::Model(0)));
+    assert_eq!(
+        model_picker::selected_alias(&app).as_deref(),
+        Some("medium")
+    );
 }
 
 fn type_query(app: &mut App, text: &str) {

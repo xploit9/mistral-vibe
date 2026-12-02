@@ -155,6 +155,11 @@ from vibe.app_server._admin_config import (
     load_admin_layer,
     report_admin_config_outcome,
 )
+from vibe.app_server._advisor import (
+    ADVISOR_GUIDANCE,
+    ADVISOR_MODEL_PATH,
+    validate_advisor_selection,
+)
 from vibe.app_server._agents_md_hooks import (
     AGENTS_MD_HOOK_BINDING_ID,
     access_roots_for,
@@ -11400,7 +11405,7 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             # The re-pin changes which client plugin tools the session may call,
             # and an idle reload reaches no turn boundary that would declare them.
             await self._sync_app_server_tools()
-            await self._tell_plugin_change(plugin_change_context(previous, bound))
+            await self._tell_context_change(plugin_change_context(previous, bound))
 
     async def _reload_parked_plugins(self) -> None:
         """Run at the turn boundary, so a failure must never stop the next turn."""
@@ -11419,7 +11424,7 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
                     exc_info=True,
                 )
 
-    async def _tell_plugin_change(self, change: str | None) -> None:
+    async def _tell_context_change(self, change: str | None) -> None:
         # A session nobody has used yet has nothing out of date to correct,
         # and the note would promote and persist it.
         if change is None or self._session.ephemeral:
@@ -13097,6 +13102,9 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             if update_session_override
             else params.ops
         )
+        writes_advisor = any(op.path == ADVISOR_MODEL_PATH for op in ops)
+        previous_advisor = self._runtime.config.advisor_model
+        was_ephemeral = self._session.ephemeral
         operations = config_write_ops_to_patches(
             orchestrator.config,
             ops,
@@ -13106,6 +13114,13 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
         )
 
         async def preflight(candidate: VibeConfigSchema) -> None:
+            for op in ops:
+                if (
+                    op.path == ADVISOR_MODEL_PATH
+                    and op.op == "set"
+                    and isinstance(op.value, str)
+                ):
+                    validate_advisor_selection(candidate, op.value)
             # What lands on disk is read without the session's own layer, which
             # would mask it. The session's own layer is checked by
             # ``_preflight_config`` once the session runs the model it touches.
@@ -13158,6 +13173,14 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
                     )
                 )
         await apply_derivation()
+        advisor = self._runtime.config.advisor_model
+        if writes_advisor and advisor != previous_advisor:
+            await self._rebind_unpromoted_agent_types(was_ephemeral=was_ephemeral)
+            await self._tell_context_change(
+                ADVISOR_GUIDANCE.strip()
+                if advisor
+                else "The advisor is off. Continue without consulting it."
+            )
         self._telemetry.send_config_updated(
             fields=sorted({_config_write_field(op.path) for op in params.ops}),
             target_layers=sorted({op.target_layer or "default" for op in params.ops}),

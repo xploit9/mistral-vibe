@@ -1162,6 +1162,11 @@ with grep, file reading and skill loading. It starts this profile by passing
 parent's tool restrictions and the profile narrows them further.
 Pass the task in `message`. A named profile supplies the child's instructions.
 
+When `advisor_model` selects an available model, Vibe also offers
+`vibe-advisor` for a second opinion. The advisor receives the focused brief and
+replies without tool access. It uses its own model and shares the session's
+subagent limits and usage budget. An empty `advisor_model` disables it.
+
 For independent work, give each child a self-contained brief and distinct edit
 scope. The parent waits for the reports it needs, checks the evidence and
 combines the results. Ask Vibe to handle a turn solo when you want it to work in

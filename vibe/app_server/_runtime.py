@@ -33,6 +33,7 @@ from vibe.app_server._admin_config import (
     OrgConfigReport,
     OrgConfigSource,
 )
+from vibe.app_server._advisor import ADVISOR_GUIDANCE, advisor_profile
 from vibe.app_server._agent_types import (
     AgentToolCatalogue,
     AgentTypeSource,
@@ -412,6 +413,7 @@ def _build_unified_system_instructions(  # noqa: PLR0913 - one input per prompt 
     worktree_rule: bool = False,
     orchestration: bool = False,
     loadable_skills: Collection[str] = (),
+    advisor_available: bool = False,
 ) -> str:
     """The session's system instructions.
 
@@ -458,6 +460,8 @@ def _build_unified_system_instructions(  # noqa: PLR0913 - one input per prompt 
     )
     if base is None and config.enable_subagents:
         instructions = f"{instructions}\n\n{_DELEGATION_INSTRUCTIONS.strip()}"
+    if advisor_available:
+        instructions = f"{instructions}\n\n{ADVISOR_GUIDANCE.strip()}"
     if local_desktop:
         instructions = f"{instructions}\n\n{_DESKTOP_FILE_LINK_INSTRUCTIONS.strip()}"
     if extra:
@@ -2208,7 +2212,10 @@ class HarnessProcess:
             # the same files against the same catalogue, so the names the model
             # reads are the names the Host can spawn.
             plugin_agents = session_plugins.materialized.resolution.agents
-            session_agent_sources = session_agent_type_sources(agent_view)
+            advisor = advisor_profile(config)
+            session_agent_sources = session_agent_type_sources(
+                agent_view, advisor=advisor
+            )
             agent_types = resolve_agent_types(
                 session_agent_sources,
                 AgentToolCatalogue(
@@ -2319,6 +2326,12 @@ class HarnessProcess:
                         surface=client_surface(entrypoint),
                         base=options.system_prompt or profile_prompt,
                         loadable_skills=skills.model_payloads.keys(),
+                        advisor_available=advisor is not None
+                        and any(
+                            definition.name == advisor.name
+                            and definition.path == str(advisor.source_path)
+                            for definition in agent_types.definitions
+                        ),
                         extra=active_profile.instructions,
                         sandbox_workspace=sandbox_workspace,
                         sandbox_roots=sandbox_roots,
@@ -2933,7 +2946,10 @@ class HarnessProcess:
             builtin_plugin_roots=self._builtin_plugin_roots,
             # Read per bind for the same reason as the catalogue above: an
             # agent file edited mid-session reaches the next bind.
-            agent_types=lambda: session_agent_type_sources(agents),
+            agent_types=lambda: session_agent_type_sources(
+                agents,
+                advisor=advisor_profile(session_config.config_orchestrator.config),
+            ),
             agent_rejections=lambda: workspace_agent_rejections(agents),
             sandbox_skills=self._sandbox_skills,
             client_tool_groups=self._client_tool_groups,

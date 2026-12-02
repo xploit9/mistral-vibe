@@ -161,25 +161,36 @@ def workspace_agent_types(agents: AgentManager) -> tuple[AgentTypeSource, ...]:
     return tuple(sources)
 
 
-def session_agent_type_sources(agents: AgentManager) -> tuple[AgentTypeSource, ...]:
-    sources = workspace_agent_types(agents)
-    if agents.available_agents.get(EXPLORE.name) is not EXPLORE:
-        return sources
-    # Discovery retains the built-in after a broken override. Keep the existing
-    # spawn error for that file instead of silently using another profile.
-    if any(failure.name == EXPLORE.name for failure in agents.load_failures):
-        return sources
-    path = SystemPrompt.EXPLORE.path
-    return (
-        *sources,
-        AgentTypeSource(
-            name=EXPLORE.name,
-            profile=EXPLORE,
-            path=path,
-            owner=BUILTIN_OWNER,
-            source_name=path.name,
-        ),
+def session_agent_type_sources(
+    agents: AgentManager, *, advisor: AgentProfile | None = None
+) -> tuple[AgentTypeSource, ...]:
+    sources = list(workspace_agent_types(agents))
+    discovered = agents.available_agents
+    failed = {failure.name for failure in agents.load_failures}
+    builtins = (
+        [(EXPLORE, SystemPrompt.EXPLORE.path)]
+        if discovered.get(EXPLORE.name) is EXPLORE
+        else []
     )
+    if advisor is not None and advisor.source_path is not None:
+        builtins.append((advisor, advisor.source_path))
+    # Broken overrides retain their discovery error instead of silently falling back.
+    for profile, path in builtins:
+        if (
+            profile.name in failed
+            or discovered.get(profile.name, profile) is not profile
+        ):
+            continue
+        sources.append(
+            AgentTypeSource(
+                name=profile.name,
+                profile=profile,
+                path=path,
+                owner=BUILTIN_OWNER,
+                source_name=path.name,
+            )
+        )
+    return tuple(sources)
 
 
 def workspace_agent_rejections(agents: AgentManager) -> tuple[AgentTypeRejection, ...]:
@@ -225,7 +236,7 @@ def resolve_agent_types(
     come from one owner and the child would run on the other owner's profile and
     ceiling, and Core validates agent types for the whole configuration, so a
     duplicate can invalidate every other agent rather than just these two. A
-    conflicting workspace source is dropped and reported. The built-in explorer
+    conflicting workspace source is dropped and reported. The built-in profiles
     yields to a reserved name or a full catalogue.
     """
     definitions: list[RustAgentTypeDefinition] = []
@@ -234,7 +245,7 @@ def resolve_agent_types(
     permission_resolvers: dict[str, PermissionResolver] = {}
 
     for source in sources:
-        if source.profile is EXPLORE:
+        if source.owner == BUILTIN_OWNER:
             from mistralai_vibe_local_harness.vibe._subagents import (
                 MAX_DECLARED_AGENT_TYPES,
             )
