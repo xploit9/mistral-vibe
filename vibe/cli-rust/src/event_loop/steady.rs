@@ -158,7 +158,7 @@ impl EventLoop {
                     }
                     state.redraw_pending |= active || switching;
                 }
-                _ = blink.tick(), if self.app.view.app_focus => {
+                _ = blink.tick(), if self.app.should_tick_cursor_blink() => {
                     self.app.view.cursor_on = !self.app.view.cursor_on;
                     state.redraw_pending = true;
                 }

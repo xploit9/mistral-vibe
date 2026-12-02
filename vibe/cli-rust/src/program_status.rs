@@ -6,7 +6,7 @@ pub mod detection;
 
 pub fn supported() -> bool {
     use std::io::IsTerminal;
-    cfg!(unix) && std::io::stdout().is_terminal()
+    cfg!(any(unix, windows)) && std::io::stdout().is_terminal()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

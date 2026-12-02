@@ -1054,6 +1054,13 @@ impl App {
             && self.subagents.refresh_at.is_none()
     }
 
+    /// A steady composer does not need an animation frame, while modal fields still blink.
+    pub fn should_tick_cursor_blink(&self) -> bool {
+        self.view.app_focus
+            && (self.session.startup_config.cursor_blink
+                || self.focus() != crate::focus::Focus::Composer)
+    }
+
     /// Only the main input ignores the shared blink phase when blinking is disabled.
     pub fn main_input_cursor_on(&self) -> bool {
         self.view.app_focus && (!self.session.startup_config.cursor_blink || self.view.cursor_on)

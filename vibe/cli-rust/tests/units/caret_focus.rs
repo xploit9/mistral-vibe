@@ -49,3 +49,16 @@ fn steady_main_input_does_not_change_the_modal_caret_phase() {
     app.set_app_focus_from_terminal(true);
     assert!(app.main_input_cursor_on());
 }
+
+#[test]
+fn only_a_focused_surface_with_a_blinking_caret_needs_ticks() {
+    let mut app = App::default();
+    assert!(app.should_tick_cursor_blink());
+    app.session.startup_config.cursor_blink = false;
+    assert!(!app.should_tick_cursor_blink());
+
+    app.config_screen.open = true;
+    assert!(app.should_tick_cursor_blink());
+    app.set_app_focus_from_terminal(false);
+    assert!(!app.should_tick_cursor_blink());
+}

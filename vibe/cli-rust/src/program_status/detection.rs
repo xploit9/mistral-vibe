@@ -20,7 +20,8 @@ impl Detection {
     }
 
     pub fn query(&self) -> Option<Instant> {
-        if !super::supported() {
+        // Windows emits reports without negotiating through console input.
+        if !cfg!(unix) || !super::supported() {
             return None;
         }
         let mut out = std::io::stdout().lock();
