@@ -2197,6 +2197,10 @@ class RuntimeReadResponse(ProtocolModel):
     runtime: RuntimeSnapshot
     session_log: SessionLogSummary
     ready: bool
+    sandboxed: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    approval_provenance: dict[str, JsonValue] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class RuntimeMutationStatus(StrEnum):

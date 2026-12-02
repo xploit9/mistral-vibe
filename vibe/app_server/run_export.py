@@ -18,6 +18,8 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, computed_field
 
 from vibe.app_server._config_introspect import redact_config
+from vibe.app_server._verification_receipts import VerificationReceipt
+from vibe.app_server.approvals._provenance import ApprovalProvenance
 from vibe.app_server.models import TurnStop
 from vibe.core.session.session_index import METADATA_FILENAME
 from vibe.observability.logging import logger
@@ -242,6 +244,13 @@ class RunExport(RunResult):
     # Left out of the export when the session spawned none.
     subagents: list[RunSubagent] | None = Field(
         default=None, exclude_if=lambda value: not value
+    )
+
+    verification_receipts: list[VerificationReceipt] | None = Field(
+        default=None, max_length=128, exclude_if=lambda value: value is None
+    )
+    approval_provenance: ApprovalProvenance | None = Field(
+        default=None, exclude_if=lambda value: value is None
     )
 
     @computed_field

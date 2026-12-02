@@ -45,6 +45,14 @@ pub async fn run(
     tracing::info!("USER: {prompt}");
 
     let stop = headless.stop.clone();
+    if stop.requested_outcome() == Some(RunOutcome::InfrastructureFailure) {
+        return headless
+            .fail(
+                RunOutcome::InfrastructureFailure,
+                "headless output is unavailable",
+            )
+            .into();
+    }
     // Every stop signal feeds StopRequests, so a SIGTERM, SIGINT or SIGHUP
     // takes the one stop path, with its export.
     let mut shutdown = match signal::install() {

@@ -218,8 +218,14 @@ vibe --model ALIAS                  # Model alias for this new session, not save
 vibe --thinking LEVEL               # Thinking level of the session's model, not saved
 vibe --enabled-tools TOOL           # Enable specific tools (repeatable)
 vibe --disabled-tools TOOL          # Disable specific tools (repeatable)
-vibe --output text|json|streaming   # Output format (programmatic mode)
+vibe --output text|json|streaming|events # Output format (programmatic mode)
+vibe --verification-fingerprint    # Print the current Git worktree fingerprint and exit
+vibe --verification-receipts PATH   # Include checked-tree claims in --output-dir export
 ```
+
+`--output events` emits versioned `run.started`, `session.ready`, `turn.started`
+and `run.finished` JSON lines for supervisors. Settle the run from the final event
+and the process exit. Use `--output streaming` to consume message entries.
 
 Programmatic mode never prompts for approval: a tool call that needs it is
 denied unless the run approves calls without a prompt. `--auto-approve` (or

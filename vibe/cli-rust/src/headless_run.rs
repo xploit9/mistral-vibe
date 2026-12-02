@@ -6,7 +6,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tokio::sync::Notify;
 
-use crate::run_export::{RunError, RunLimits, RunOutcome, RunReport, RunResult};
+use crate::cli::OutputFormat;
+use crate::headless_output::{emit_lifecycle, LifecycleEvent};
+use crate::run_export::{RunError, RunLimits, RunOutcome, RunReport, RunResult, RunWarning};
 
 mod turn_counter;
 pub use turn_counter::TurnCounter;
@@ -119,6 +121,9 @@ pub struct HeadlessRun {
     pub output_dir: Option<PathBuf>,
     pub stop: Arc<StopRequests>,
     pub started_at: String,
+    output: OutputFormat,
+    verification_receipts: Option<PathBuf>,
+    local_workspace: bool,
 }
 
 impl HeadlessRun {
@@ -127,6 +132,9 @@ impl HeadlessRun {
             output_dir,
             stop,
             started_at,
+            output: OutputFormat::Silent,
+            verification_receipts: None,
+            local_workspace: true,
         }
     }
 
@@ -143,11 +151,19 @@ impl HeadlessRun {
             max_tokens: cli.max_tokens,
             time_limit_s: cli.time_limit,
         };
-        Some(Self::new(
+        let mut run = Self::new(
             cli.output_dir.clone(),
             Arc::new(StopRequests::new(limits)),
             iso_now(),
-        ))
+        );
+        run.output = cli.output.clone();
+        run.verification_receipts = cli.verification_receipts.clone();
+        run.local_workspace = cli.agent_socket.is_none();
+        if let Err(error) = emit_lifecycle(&run.output, LifecycleEvent::RunStarted) {
+            eprintln!("Error: write headless lifecycle event: {error}");
+            run.stop.request(RunOutcome::InfrastructureFailure);
+        }
+        Some(run)
     }
 
     /// Fail with a usage or config error: print to stderr, write export, and
@@ -172,6 +188,8 @@ impl HeadlessRun {
             final_response: None,
             session_dir: None,
             subagents: Vec::new(),
+            approval_provenance: None,
+            workspace_dir: None,
         })
     }
 
@@ -179,7 +197,25 @@ impl HeadlessRun {
     /// outcome's exit code. Exiting is the caller's: returning lets the
     /// client drop kill the app-server's process group and the caller's
     /// Sentry flush run.
-    pub fn finish(&self, report: RunReport) -> u8 {
+    pub fn finish(&self, mut report: RunReport) -> u8 {
+        let result = &mut report.result;
+        let event = LifecycleEvent::RunFinished {
+            session_id: result.session_id.as_deref(),
+            outcome: result.outcome,
+            stop_reason: result.stop_reason,
+            exit_code: result.outcome.exit_code(),
+        };
+        if let Err(error) = emit_lifecycle(&self.output, event) {
+            if result.outcome == RunOutcome::Finished {
+                let message = format!("write headless lifecycle event: {error}");
+                eprintln!("Error: {message}");
+                result.outcome = RunOutcome::InfrastructureFailure;
+                result.error = Some(RunError {
+                    message,
+                    code: None,
+                });
+            }
+        }
         if let Err(error) = self.export(&report) {
             eprintln!("Error: {error}");
         }
@@ -197,7 +233,35 @@ impl HeadlessRun {
     }
 
     fn write_export(&self, output_dir: &Path, report: &RunReport) -> std::io::Result<PathBuf> {
-        use crate::run_export::{copy_journal, export_subagents, write_run_export, RunExport};
+        use crate::run_export::{
+            copy_journal, export_subagents, read_verification_receipts, write_run_export, RunExport,
+        };
+
+        let mut result = report.result.clone();
+        let workspace = if self.local_workspace {
+            report.workspace_dir.as_deref()
+        } else {
+            None
+        };
+        let verification_receipts =
+            self.verification_receipts.as_deref().and_then(
+                |path| match read_verification_receipts(path, workspace) {
+                    Ok(receipts) => Some(receipts),
+                    Err(error) => {
+                        let message =
+                            format!("verification receipts could not be read: {}", error.kind());
+                        eprintln!("Warning: {message}");
+                        result
+                            .warnings
+                            .get_or_insert_with(Vec::new)
+                            .push(RunWarning {
+                                message,
+                                source: None,
+                            });
+                        None
+                    }
+                },
+            );
 
         let journal_dir = report.session_dir.as_ref().and_then(|sd| {
             if sd.is_dir() {
@@ -214,7 +278,7 @@ impl HeadlessRun {
         });
 
         let export = RunExport {
-            result: report.result.clone(),
+            result,
             schema_version: 1,
             vibe_version: env!("CARGO_PKG_VERSION").to_owned(),
             journal_dir,
@@ -223,6 +287,8 @@ impl HeadlessRun {
             limits: self.stop.limits().clone(),
             exit_code: report.result.outcome.exit_code(),
             subagents: export_subagents(output_dir, &report.subagents),
+            verification_receipts,
+            approval_provenance: report.approval_provenance.clone(),
         };
         write_run_export(output_dir, &export)
     }

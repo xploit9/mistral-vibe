@@ -196,7 +196,9 @@ class SessionApiPath:
             )
         return self._subagents
 
-    async def read(self, params: SessionReadParams) -> SessionReadResponse:
+    async def read(
+        self, params: SessionReadParams, *, wait_for_events: bool = True
+    ) -> SessionReadResponse:
         """Read the root Session through the Session API.
 
         While events are followed, the reply waits until the stream published
@@ -208,7 +210,11 @@ class SessionApiPath:
         if not self._event_floor_raised:
             await self._raise_event_floor()
         read, extensions = await self._read(adapter.session_id, params.history_limit)
-        cursor = await self._read_cursor(read.last_event_id)
+        cursor = (
+            await self._read_cursor(read.last_event_id)
+            if wait_for_events
+            else adapter._event_id
+        )
         context_usage, reading_kept, reading_position = self._followed_context_usage()
         state = ApiSessionState(
             adapter.session_id,
@@ -663,6 +669,15 @@ class SessionApiPath:
         return self._approvals is not None and self._approvals.answer(
             callback_id, output
         )
+
+    def approval_provenance(self) -> JsonObject | None:
+        if self._gate is None:
+            return None
+        snapshot = self._gate.approval_provenance()
+        if self._adapter._context.sandbox_skills is None:
+            snapshot.filesystem_enforcement = False
+            snapshot.network_enforcement = False
+        return cast(JsonObject, snapshot.model_dump(mode="json"))
 
     async def close(self) -> None:
         """Stop deciding approvals; open ones wait for the next attach."""

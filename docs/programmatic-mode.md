@@ -52,6 +52,7 @@ When using `--prompt`, you can specify additional options:
   - `text` (default): Human-readable text output
   - `json`: All messages as JSON at the end
   - `streaming`: Newline-delimited JSON per message
+  - `events`: Versioned newline-delimited lifecycle events for supervisors
 
   On a resumed session, `text` and `streaming` cover only the new run, so a run that ends without a reply of its own prints none; `json` holds the whole session.
 - **`--prompt-file PATH`**: Read the prompt from a file instead of `--prompt`. With `-p` and no text, the prompt is read from stdin.
@@ -73,6 +74,46 @@ Example:
 vibe --prompt "Analyze the codebase" --max-turns 5 --max-price 1.0 --max-tokens 50000 --output json
 vibe --prompt-file task.md --auto-approve --time-limit 1800 --output-dir out/
 ```
+
+## Lifecycle events
+
+`vibe -p --output events` writes one JSON object per line on stdout. Each
+object has `schema_version: 1` and an `event` name. Stderr still carries
+human-readable diagnostics. Use `--output streaming` for message entries.
+
+| Event | When sent | Additional fields |
+| --- | --- | --- |
+| `run.started` | The CLI accepts a headless invocation | |
+| `session.ready` | The session and integrations are ready | `session_id` |
+| `turn.started` | The server admits the prompt | `session_id`, `turn_id` |
+| `run.finished` | The run settles | `session_id`, `outcome`, `stop_reason`, `exit_code` |
+
+An early failure may omit the session and turn events. `run.finished` comes
+once when stdout is writable. Its session ID and stop reason can be null.
+Wait for the process exit to confirm the outcome and that export writing has
+finished. An invalid invocation rejected by the parser or an abrupt process
+kill can end without a final event.
+
+## Verification receipts and approvals
+
+Use `vibe --workdir REPO --verification-fingerprint` to fingerprint the visible
+Git worktree. Record the digest before and after running an inspected check.
+If they match, record that digest with the gate ID, command definition digest,
+exit status and UTC time. Supply the JSON array using `--verification-receipts`
+with `--output-dir`. Keep the receipt file outside the checked worktree or
+under an ignored path.
+
+Each receipt has `gate_id`, `command_definition_digest`, `checked_tree_fingerprint`,
+`exit_status` and `checked_at`. Export adds `freshness` based on the worktree
+visible at export time. Stale and unknown receipts retain the supplied exit
+status. The CLI does not run the supplied checks. Fingerprints cover Git-tracked
+and nonignored untracked files. A match establishes equality in that scope.
+
+When available, `approval_provenance` summarizes approval decisions by source
+and the policy active at the snapshot. For the local runtime it covers recorded
+effects in this run's turn. For the target runtime it covers callbacks settled
+by this session’s approval gate. Null execution capability flags mean the
+backend supplied no enforcement guarantee.
 
 ## Exit codes
 

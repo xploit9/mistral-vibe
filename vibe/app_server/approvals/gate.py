@@ -24,6 +24,7 @@ procedures), and the rest of the app server only through the ports below.
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 import hashlib
@@ -35,6 +36,7 @@ from pydantic import JsonValue
 
 from vibe.app_server._approval_permissions import available_path_scopes
 from vibe.app_server._unified_goal import APPROVAL_CANCEL_TURN_REASON
+from vibe.app_server.approvals._provenance import ApprovalProvenance, ApprovalSource
 from vibe.app_server.approvals._tools import (
     GatedTool,
     ProvidedToolModes,
@@ -296,6 +298,24 @@ class ApprovalGate:
     the rules may cover more than the call it was given for, so only these
     reach the policy as granted."""
 
+    _executed: Counter[ApprovalSource] = field(default_factory=Counter)
+    _skipped: Counter[ApprovalSource] = field(default_factory=Counter)
+
+    def approval_provenance(self) -> ApprovalProvenance:
+        """Count recorded settlements since this gate was attached."""
+        policy = (
+            "bypass"
+            if self.mode.bypass()
+            else "smart"
+            if self._uses_policy()
+            else "ask"
+        )
+        return ApprovalProvenance(
+            policy_at_snapshot=policy,
+            execute=dict(self._executed),
+            skip=dict(self._skipped),
+        )
+
     def opened(self, approval: OpenApproval) -> None:
         """Take one approval the runtime opened; decide it in the background."""
         if approval.callback_id in self._tasks:
@@ -378,6 +398,16 @@ class ApprovalGate:
 
     async def _finish(self, approval: OpenApproval, decided: _Decided) -> None:
         if decided.line is not None:
+            source = (
+                ApprovalSource.HEADLESS
+                if decided.settlement is not None
+                and decided.settlement.by == "headless"
+                else ApprovalSource(decided.line.source)
+            )
+            if decided.line.decision == "execute":
+                self._executed[source] += 1
+            else:
+                self._skipped[source] += 1
             await self._write(decided.line)
         if self.policy is not None and decided.settlement is not None:
             try:

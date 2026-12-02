@@ -45,7 +45,15 @@ fn fake_server_denies_a_tool_call() {
                     "error": {"code": "invalid_params", "message": "Agent 'typo' not found."},
                 }));
             }
-            "session/start" => reply(id, json!({"state": {"session": {"id": "session-1"}}})),
+            "session/start" | "session/resume" => {
+                if scenario == "planning" {
+                    assert_eq!(
+                        msg.pointer("/params/agentConfig/enabledTools"),
+                        Some(&json!(["read_file", "grep"]))
+                    );
+                }
+                reply(id, json!({"state": {"session": {"id": "session-1"}}}));
+            }
             "config/effective/read" => reply(id, json!({"config": {}})),
             "turn/start" => {
                 reply(id, json!({"turn": {"id": "turn-1"}}));
@@ -59,6 +67,7 @@ fn fake_server_denies_a_tool_call() {
                         "turn/completed",
                         failed_turn("context_too_long", "Context too long"),
                     ),
+                    "deadline" => {}
                     _ => notify(
                         "turn/completed",
                         json!({"turn": {"id": "turn-1", "status": "completed"}}),
@@ -192,4 +201,49 @@ fn an_unknown_agent_is_a_usage_error() {
         "{}",
         run.stderr
     );
+}
+
+#[test]
+fn lifecycle_events_cover_ready_finished_stopped_and_start_errors() {
+    for (scenario, extra, expected, outcome, code) in [
+        ("answerless", &[][..], 4, "finished", 0),
+        (
+            "answerless",
+            &["--resume", "session-1"][..],
+            4,
+            "finished",
+            0,
+        ),
+        ("deadline", &["--time-limit", "2"][..], 4, "deadline", 3),
+        ("typo", &["--agent", "typo"][..], 2, "usage_error", 1),
+        (
+            "planning",
+            &["--enabled-tools", "read_file", "--enabled-tools", "grep"][..],
+            4,
+            "finished",
+            0,
+        ),
+    ] {
+        let args = [&["--output", "events"][..], extra].concat();
+        let run = run(scenario, &args);
+        let events: Vec<Value> = run
+            .stdout
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(events.len(), expected, "{}", run.stderr);
+        assert!(events.iter().all(|event| event["schema_version"] == 1));
+        assert_eq!(events[0]["event"], "run.started");
+        if expected == 4 {
+            assert_eq!(events[1]["event"], "session.ready");
+            assert_eq!(events[1]["session_id"], "session-1");
+            assert_eq!(events[2]["event"], "turn.started");
+            assert_eq!(events[2]["turn_id"], "turn-1");
+        }
+        assert_eq!(events[expected - 1]["event"], "run.finished");
+        assert_eq!(events[expected - 1]["outcome"], outcome);
+        assert_eq!(events[expected - 1]["exit_code"], code);
+        assert_eq!(run.code, Some(code));
+        assert_eq!(run.export["outcome"], outcome);
+    }
 }

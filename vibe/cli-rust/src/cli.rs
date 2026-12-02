@@ -22,6 +22,7 @@ pub enum OutputFormat {
     Text,
     Json,
     Streaming,
+    Events,
     /// Nothing on stdout or stderr: the final response rides the report (`vibe run-server`).
     #[value(skip)]
     Silent,
@@ -123,6 +124,14 @@ pub struct Cli {
     /// journal (session/) to DIR.
     #[arg(long = "output-dir", value_name = "DIR", overrides_with = "output_dir")]
     pub output_dir: Option<PathBuf>,
+
+    /// Include verification receipts from this JSON file in the run export.
+    #[arg(long, requires = "output_dir")]
+    pub verification_receipts: Option<PathBuf>,
+
+    /// Print the Git worktree fingerprint used by verification receipts and exit.
+    #[arg(long, conflicts_with_all = ["prompt", "prompt_file", "setup", "output_dir"])]
+    pub verification_fingerprint: bool,
 
     /// Agent to use (e.g. lean, or custom from ~/.vibe/agents/NAME.toml).
     /// Defaults to the 'default_agent' config setting. Approval policy names
@@ -384,6 +393,7 @@ impl Cli {
             &mut self.output_dir,
             &mut self.prompt_file,
             &mut self.system_prompt_file,
+            &mut self.verification_receipts,
         ] {
             if let Some(path) = slot.as_mut() {
                 *path = resolve_invocation_path(path, invocation_cwd);

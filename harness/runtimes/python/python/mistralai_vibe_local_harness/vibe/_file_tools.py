@@ -399,12 +399,20 @@ def _succeeded(
 def _failed(
     action: RustRuntimeBuiltinToolCallAction, message: str
 ) -> RustToolFailedEvent:
+    kind = (
+        _sandbox_helper.edit_failure_kind(message)
+        if action.call.name == "file_system.edit"
+        else None
+    )
     return RustToolFailedEvent(
         action_id=action.action_id,
         call_id=action.call_id,
         result=RustToolFailureResult(
             error=RustProtocolError(
-                code="tool_failed", message=message, retryable=False, details=None
+                code="tool_failed",
+                message=message,
+                retryable=False,
+                details={"kind": kind} if kind is not None else None,
             )
         ),
     )

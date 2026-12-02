@@ -238,6 +238,8 @@ fn failed(outcome: RunOutcome, message: String, code: Option<&str>) -> RunReport
         final_response: None,
         session_dir: None,
         subagents: Vec::new(),
+        approval_provenance: None,
+        workspace_dir: None,
     }
 }
 

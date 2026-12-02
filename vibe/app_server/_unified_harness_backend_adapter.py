@@ -433,6 +433,13 @@ from vibe.app_server._session_commands import (
     DirectCommands,
     SessionCommands,
 )
+from vibe.app_server._session_continuity import (
+    InterruptionReceipt,
+    continuity_marker,
+    interrupted_turn_id,
+    interruption_receipt,
+    task_checkpoint,
+)
 from vibe.app_server._session_data_store import (
     SessionDataStore,
     read_session_metadata,
@@ -3381,6 +3388,7 @@ class UnifiedHarnessBackendHostAdapter:  # noqa: PLR0904 - implements app-server
                 settings=settings,
             )
             backend._unlanded_worktree_candidate = True
+            backend._continuity_resumed = True
             if record_options:
                 backend.record_open_options(params.agent_config)
             await self._prepare_opened_backend(
@@ -10228,6 +10236,9 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
         self._completion_warnings = RuntimeWarningSink(_log_completion_warning)
         self._completion_warnings.subscribe(self._show_completion_warning)
         self._unshown_completion_warnings: list[str] = []
+        self._continuity_resumed = False
+        self._continuity_needed = False
+        self._continuity_delivered: str | None = None
         self._storage_root = context.storage_root
         self._event_id_ceilings = EventIdCeilings(
             partial(unified_session_dir, context.storage_root)
@@ -11540,6 +11551,12 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
                     runtime=self._runtime,
                     session_log=await self._session_log_summary(),
                     ready=self._is_ready(),
+                    sandboxed=self._context.sandbox_skills is not None,
+                    approval_provenance=(
+                        self._api_path.approval_provenance()
+                        if self._api_path is not None
+                        else None
+                    ),
                 )
             case "session/shellCommand":
                 return await self._dispatch_shell_command(raw_params)
@@ -17375,6 +17392,7 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
         self._set_client_message_id(params.client_user_message_id)
         self._user_request = _text_from_blocks(params.message) or None
         self._track_turn_attachments(params.message)
+        await self._deliver_task_continuity()
         await self._deliver_pending_context_notes()
         await self._report_unlanded_worktree()
         was_ephemeral = self._session.ephemeral
@@ -18585,6 +18603,14 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
         # The client's interrupt is the user's (Esc, the stop button): a goal
         # turn it ends pauses the goal, even if a queued turn starts at once.
         self._record_interrupt_reason(params.expected_turn_id, CLIENT_INTERRUPT)
+        self._continuity_needed = True
+        state = await self._continuity_state()
+        if state is not None:
+            self._publish_interruption_receipt(
+                interruption_receipt(
+                    state, params.expected_turn_id, previous_process=False
+                )
+            )
         response = result.response
         harness_after_response = result.after_response
         harness_on_response_abandoned = result.on_response_abandoned
@@ -19043,10 +19069,23 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
         self, params: SessionCompactParams
     ) -> SessionBackendResult[SessionCompactResponse]:
         self._require_session(params.session_id)
+        state = await self._continuity_state()
+        if state is not None:
+            checkpoint = task_checkpoint(state, self._goal.store.goal)
+            if checkpoint:
+                params = params.model_copy(
+                    update={
+                        "extra_instructions": "\n\n".join(
+                            filter(None, (params.extra_instructions, checkpoint))
+                        )
+                    }
+                )
         if self._api_path is not None:
             result = await self._api_path.compact(params)
         else:
             result = await self._compact_direct(params)
+        if result.response.summary:
+            self._continuity_needed = True
         return result
 
     def _hold_events(self) -> None:
@@ -19986,6 +20025,92 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             logger.warning(
                 "Failed to report a worktree move that never landed", exc_info=exc
             )
+
+    async def _continuity_state(self) -> PublicSessionState | None:
+        if self._session.ephemeral:
+            return None
+        try:
+            if self._api_path is not None:
+                return (
+                    await self._api_path.read(
+                        SessionReadParams(
+                            session_id=self.session_id, history=PageRequest(limit=100)
+                        ),
+                        wait_for_events=False,
+                    )
+                ).state
+            return await self._read_page_state(self.session_id, history_limit=100)
+        except Exception:
+            logger.warning("Could not read session continuity", exc_info=True)
+            return None
+
+    def _publish_interruption_receipt(self, receipt: InterruptionReceipt) -> None:
+        uncertain = sum(status == "uncertain" for status in receipt.tool_calls.values())
+        message = (
+            f"Interrupted turn {receipt.turn_id}. Uncertain tool calls: {uncertain}."
+        )
+        if receipt.previous_process_queue_unavailable:
+            message += " The prior process's queued prompts are unavailable."
+        self._publish_notice(
+            message,
+            code="turn_interruption_receipt",
+            details={"receipt": receipt.details()},
+        )
+
+    async def _deliver_task_continuity(self) -> None:
+        if self._session.ephemeral or self._session.active_turn_id is not None:
+            return
+        known_state = self._translated_state
+        if (
+            not self._continuity_resumed
+            and not self._continuity_needed
+            and known_state is not None
+            and continuity_marker(known_state) is None
+        ):
+            return
+        state = await self._continuity_state()
+        if state is None:
+            return
+        marker = continuity_marker(state)
+        previous_process = self._continuity_resumed
+        if not previous_process and (
+            marker is None or marker == self._continuity_delivered
+        ):
+            self._continuity_needed = False
+            return
+        previous_marker = self._continuity_delivered
+        self._continuity_resumed = False
+        self._continuity_needed = False
+        self._continuity_delivered = marker
+        interrupted = interrupted_turn_id(state, previous_process=previous_process)
+        receipt = (
+            interruption_receipt(state, interrupted, previous_process=previous_process)
+            if interrupted is not None
+            else None
+        )
+        checkpoint = task_checkpoint(state, self._goal.store.goal, receipt=receipt)
+        if checkpoint:
+            # Use the existing no-turn context operation. Avoid input preparation
+            # because the saved text might contain file references.
+            try:
+                await harness_call(
+                    self._session.inject_context(
+                        ContextInjectParams(
+                            session_id=self.session_id,
+                            input=[TextContentBlock(text=checkpoint)],
+                        )
+                    )
+                )
+            except BaseException as exc:
+                self._continuity_resumed = previous_process
+                self._continuity_needed = True
+                self._continuity_delivered = previous_marker
+                if not isinstance(exc, Exception):
+                    raise
+                logger.warning("Could not deliver session continuity", exc_info=True)
+                return
+        if previous_process and receipt is not None:
+            self._publish_interruption_receipt(receipt)
 
     async def _deliver_pending_context_notes(self) -> None:
         """Tell the model what changed while no process held the session.

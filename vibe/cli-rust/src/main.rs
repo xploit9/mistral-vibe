@@ -102,6 +102,18 @@ async fn run(
             std::process::exit(1);
         }
     };
+    if cli.verification_fingerprint {
+        return match vibe_rs::run_export::verification_tree_fingerprint(&cwd) {
+            Ok(digest) => {
+                println!("{digest}");
+                Ok(std::process::ExitCode::SUCCESS)
+            }
+            Err(error) => {
+                eprintln!("Error: could not fingerprint the Git worktree: {error}");
+                Ok(std::process::ExitCode::FAILURE)
+            }
+        };
+    }
     // Validate `--add-dir` paths before the run starts: a path that is not
     // a directory is a usage error.
     if let Some(run) = &headless {

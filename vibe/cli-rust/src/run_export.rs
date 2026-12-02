@@ -7,14 +7,17 @@
 
 mod journal;
 mod model;
+mod receipts;
 mod redact;
 mod subagents;
 
 pub use journal::{copy_journal, copy_subagent_journals, write_run_export};
 pub use model::{
-    turn_stop_from_turn, RunError, RunExport, RunLimits, RunOutcome, RunReport, RunResult,
-    RunSubagent, RunSubagentStatus, RunUsage, RunWarning, SubagentReport, TurnStop,
+    turn_stop_from_turn, ApprovalPolicy, ApprovalProvenance, ApprovalSource, RunError, RunExport,
+    RunLimits, RunOutcome, RunReport, RunResult, RunSubagent, RunSubagentStatus, RunUsage,
+    RunWarning, SubagentReport, TurnStop, VerificationFreshness, VerificationReceipt,
 };
+pub use receipts::{read_verification_receipts, verification_tree_fingerprint};
 pub use redact::redact_config;
 pub use subagents::export_subagents;
 

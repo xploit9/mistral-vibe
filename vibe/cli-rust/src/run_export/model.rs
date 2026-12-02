@@ -1,5 +1,6 @@
 //! The export's data models, following the app server's `run_export.py` contract.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -163,6 +164,54 @@ pub struct SubagentReport {
     pub session_dir: Option<PathBuf>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VerificationFreshness {
+    Matches,
+    Stale,
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerificationReceipt {
+    pub gate_id: String,
+    pub exit_status: Option<i32>,
+    pub command_definition_digest: String,
+    pub checked_tree_fingerprint: String,
+    pub checked_at: String,
+    pub freshness: VerificationFreshness,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalPolicy {
+    Ask,
+    AcceptEdits,
+    Smart,
+    Bypass,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalSource {
+    Config,
+    User,
+    Bypass,
+    Smart,
+    Never,
+    Headless,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalProvenance {
+    pub policy_at_snapshot: ApprovalPolicy,
+    pub execute: BTreeMap<ApprovalSource, u64>,
+    pub skip: BTreeMap<ApprovalSource, u64>,
+    pub filesystem_enforcement: Option<bool>,
+    pub network_enforcement: Option<bool>,
+}
+
 /// The full export written to `export.json`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RunExport {
@@ -179,6 +228,10 @@ pub struct RunExport {
     /// Left out of the export when the session spawned none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagents: Option<Vec<RunSubagent>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_receipts: Option<Vec<VerificationReceipt>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_provenance: Option<ApprovalProvenance>,
 }
 
 /// The report a headless run produces: the result plus the final response
@@ -189,6 +242,8 @@ pub struct RunReport {
     pub final_response: Option<String>,
     pub session_dir: Option<PathBuf>,
     pub subagents: Vec<SubagentReport>,
+    pub approval_provenance: Option<ApprovalProvenance>,
+    pub workspace_dir: Option<PathBuf>,
 }
 
 /// Why a Turn ended before the agent finished, read one way for every client.
