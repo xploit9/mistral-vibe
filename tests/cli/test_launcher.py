@@ -89,6 +89,23 @@ def test_app_server_cmd_runs_the_bundled_binary_against_it(
     assert "VIBE_APP_SERVER_CWD" not in env
 
 
+def test_windows_orca_sidecar_preserves_stock_fallback(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    stock = tmp_path / "vibe-rs.exe"
+    stock.touch()
+    sidecar = tmp_path / "vibe.exe"
+    monkeypatch.setattr(launcher, "_BUNDLED_BIN", stock)
+    monkeypatch.setattr("sys.platform", "win32")
+    monkeypatch.setenv("ORCA_TERMINAL_HANDLE", "test-terminal")
+
+    assert launcher._rust_cli_binary() == stock
+    sidecar.touch()
+    assert launcher._rust_cli_binary() == sidecar
+    monkeypatch.delenv("ORCA_TERMINAL_HANDLE")
+    assert launcher._rust_cli_binary() == stock
+
+
 def test_app_server_cmd_without_bundled_rust_cli_exits(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

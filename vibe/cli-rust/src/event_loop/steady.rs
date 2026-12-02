@@ -158,7 +158,9 @@ impl EventLoop {
                     }
                     state.redraw_pending |= active || switching;
                 }
-                _ = blink.tick(), if self.app.view.app_focus => {
+                _ = blink.tick(), if self.app.view.app_focus
+                    && (self.app.main_input_cursor_blinks()
+                        || self.app.focus() != crate::focus::Focus::Composer) => {
                     self.app.view.cursor_on = !self.app.view.cursor_on;
                     state.redraw_pending = true;
                 }

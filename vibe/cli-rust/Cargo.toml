@@ -96,6 +96,9 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[patch.crates-io]
+crossterm = { path = "vendor/crossterm" }
+
 [profile.release]
 opt-level = 3
 lto = "thin"

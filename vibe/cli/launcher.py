@@ -57,7 +57,9 @@ def exec_rust_cli(
     if invocation:
         env[_INVOCATION_BIN_ENV] = invocation
     binary = _rust_cli_binary()
-    selected = _app_server_env(env, app_server_cmd, bundled=binary == _BUNDLED_BIN)
+    selected = _app_server_env(
+        env, app_server_cmd, bundled=binary.parent == _BUNDLED_BIN.parent
+    )
     # Stale values from the parent env must not shadow the selected app-server.
     for name in _APP_SERVER_ENV_KEYS:
         env.pop(name, None)
@@ -122,6 +124,10 @@ def _bare_name_on_path(normalized: str, path_env: str | None) -> str | None:
 
 
 def _rust_cli_binary() -> Path:
+    if sys.platform == "win32" and os.environ.get("ORCA_TERMINAL_HANDLE"):
+        orca_binary = _BUNDLED_BIN.with_name("vibe.exe")
+        if orca_binary.is_file():
+            return orca_binary
     if _BUNDLED_BIN.exists():
         return _BUNDLED_BIN
     if not _MANIFEST.exists():

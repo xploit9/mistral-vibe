@@ -178,7 +178,7 @@ impl TerminalGuard {
 
     fn enable_raw_modes(&mut self) -> std::io::Result<()> {
         // Before mouse capture, which overwrites the whole console mode.
-        self.vt_input = crate::platform::disable_vt_input();
+        self.vt_input = crate::platform::configure_vt_input();
         if self.mouse {
             capture_mouse(&mut std::io::stdout())?;
         } else {

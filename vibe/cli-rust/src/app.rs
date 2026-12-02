@@ -1054,9 +1054,16 @@ impl App {
             && self.subagents.refresh_at.is_none()
     }
 
+    pub(crate) fn main_input_cursor_blinks(&self) -> bool {
+        self.session.startup_config.cursor_blink
+            && !(cfg!(windows)
+                && std::env::var_os("ORCA_TERMINAL_HANDLE")
+                    .is_some_and(|handle| !handle.is_empty()))
+    }
+
     /// Only the main input ignores the shared blink phase when blinking is disabled.
     pub fn main_input_cursor_on(&self) -> bool {
-        self.view.app_focus && (!self.session.startup_config.cursor_blink || self.view.cursor_on)
+        self.view.app_focus && (!self.main_input_cursor_blinks() || self.view.cursor_on)
     }
 
     /// Follow terminal focus; unfocused carets stay hidden.

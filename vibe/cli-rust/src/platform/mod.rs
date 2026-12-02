@@ -5,7 +5,7 @@ mod windows;
 
 #[cfg(windows)]
 pub use windows::{
-    disable_vt_input, disable_window_input, enable_window_input, keep_key_records, on_altgr_layer,
+    configure_vt_input, disable_window_input, enable_window_input, keep_input_mode, on_altgr_layer,
     restore_vt_input,
 };
 
@@ -18,9 +18,9 @@ pub fn enable_window_input() -> bool {
 #[cfg(not(windows))]
 pub fn disable_window_input() {}
 
-/// Only the Windows console has a VT input mode to turn off.
+/// Only the Windows console has a VT input mode to set.
 #[cfg(not(windows))]
-pub fn disable_vt_input() -> bool {
+pub fn configure_vt_input() -> bool {
     false
 }
 
@@ -28,7 +28,7 @@ pub fn disable_vt_input() -> bool {
 pub fn restore_vt_input(_: bool) {}
 
 #[cfg(not(windows))]
-pub fn keep_key_records() {}
+pub fn keep_input_mode() {}
 
 /// Whether the active keyboard layout types `c` with AltGr; only Windows reports AltGr as Ctrl+Alt.
 #[cfg(not(windows))]

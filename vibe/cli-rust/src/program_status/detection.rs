@@ -20,7 +20,8 @@ impl Detection {
     }
 
     pub fn query(&self) -> Option<Instant> {
-        if !super::supported() {
+        // Windows can emit reports while its console event reader keeps the legacy titles.
+        if !cfg!(unix) || !super::supported() {
             return None;
         }
         let mut out = std::io::stdout().lock();

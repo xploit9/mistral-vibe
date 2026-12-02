@@ -85,7 +85,7 @@ fn read_terminal(
     let mut filter = TerminalInputFilter::default();
     let mut bursts = KeyBurst::default();
     let mut coalesce = pixels::Coalesce::default();
-    crate::platform::keep_key_records();
+    crate::platform::keep_input_mode();
     let mut typed = crate::typeahead::read(&mut filter);
     // A picker or wizard opens first: input typed before it was never meant for it.
     if startup == StartupInput::Ignored {
@@ -106,7 +106,7 @@ fn read_terminal(
             serve(pause);
             continue;
         }
-        crate::platform::keep_key_records();
+        crate::platform::keep_input_mode();
         let timeout = bursts.deadline().map_or(POLL_INTERVAL, |deadline| {
             deadline.saturating_duration_since(crate::clock::real_now())
         });
@@ -129,7 +129,7 @@ fn read_terminal(
         detection.observe(&mut filter, deadline);
         let now = crate::clock::real_now();
         pending.extend(filter.flush_expired(now));
-        // Windows consoles never bracket pastes: they arrive as raw key presses.
+        // A console without VT input delivers pastes as raw key presses.
         if cfg!(windows) {
             pending = bursts.push(pending, now);
         }
