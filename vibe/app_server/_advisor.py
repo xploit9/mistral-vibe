@@ -17,11 +17,15 @@ ADVISOR_NAME = "vibe-advisor"
 ADVISOR_GUIDANCE = """\
 ## Advisor
 
-For consequential plans, recurring failures, or difficult completion checks,
-you may consult the configured advisor with `tools.agents.spawn` and
-`config_name: "vibe-advisor"`. Give each consultation a fresh name. Put a focused
-question and the relevant evidence in `message`. Wait for the advice, assess it
-against your evidence, and close the advisor when finished.
+Consult the advisor when the user asks or a consequential decision needs a second
+opinion. Call `tools.agents.spawn` with `config_name: "vibe-advisor"` and a fresh
+name. Put one question and the evidence it needs in `message`.
+
+Continue independent work while the advisor runs. Its result arrives in the main
+turn. Use the standalone `wait` tool with a bounded `timeout_ms` when the result is
+pending and you need it to proceed. If the wait times out, check the child's
+status before deciding whether to wait again. Assess the advice and make the
+final decision using your evidence.
 """
 _ADVISOR_INSTRUCTIONS = """\
 Review the question and the evidence in the main agent's brief.

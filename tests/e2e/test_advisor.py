@@ -3,12 +3,14 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from threading import Event
 
 import pytest
 
 from tests.e2e.agent_loop_characterization.support import (
     assistant_text_chunks,
     single_tool_call_chunks,
+    tool_result_content,
 )
 from tests.e2e.common import read_export, run_rust_vibe, write_e2e_config
 from tests.e2e.mock_server import ChatCompletionsRequestPayload, StreamingMockServer
@@ -18,20 +20,16 @@ _ADVICE = "Measure the failure before changing the cache."
 _TASK = "Ask the configured advisor about the cache decision."
 _BRIEF = "Could a stale-read test settle the cache decision?"
 _UNFORWARDED = "Unrelated detail retained by the main agent."
+_SPAWN_CALL = "consult_cache_advisor"
+_WAIT_CALL = "wait_for_cache_advisor"
+_parent_waiting = Event()
 _CONSULT = """
 async function main() {
-  await tools.agents.spawn({
+  return await tools.agents.spawn({
     config_name: "vibe-advisor",
     name: "cache-opinion",
     message: "Could a stale-read test settle the cache decision?"
   });
-  for (let attempt = 0; attempt < 60; attempt++) {
-    const { agents } = await tools.agents.list({});
-    const advisor = agents.find((agent) => agent.name === "cache-opinion");
-    if (advisor && advisor.status !== "running") return advisor;
-    await tools.self.sleep({ seconds: 0.2 });
-  }
-  return "Advisor did not finish";
 }
 """
 
@@ -40,16 +38,22 @@ def _main_answer(
     _index: int, request: ChatCompletionsRequestPayload
 ) -> list[dict[str, object]]:
     messages = request.get("messages", [])
-    results = [m.get("content", "") for m in messages if m.get("role") == "tool"]
-    if not results:
+    received = {m.get("tool_call_id") for m in messages if m.get("role") == "tool"}
+    if _SPAWN_CALL not in received:
+        _parent_waiting.clear()
         return single_tool_call_chunks(
-            call_id="consult_cache_advisor",
+            call_id=_SPAWN_CALL,
             tool_name="run_typescript",
             arguments={"code": _CONSULT},
         )
     if _ADVICE in json.dumps(messages):
         return assistant_text_chunks("The advisor recommended a stale-read test.")
-    return assistant_text_chunks(f"Advice unavailable: {results}")
+    if _WAIT_CALL not in received:
+        _parent_waiting.set()
+        return single_tool_call_chunks(
+            call_id=_WAIT_CALL, tool_name="wait", arguments={"timeout_ms": 10_000}
+        )
+    return assistant_text_chunks("The advisor's advice was unavailable.")
 
 
 def _advisor_answer(
@@ -64,6 +68,7 @@ def _advisor_answer(
                 "content": "Unexpected advisory write.",
             },
         )
+    assert _parent_waiting.wait(timeout=8)
     return assistant_text_chunks(_ADVICE)
 
 
@@ -116,13 +121,20 @@ provider = "mock-advisor"
 
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "The advisor recommended a stale-read test."
+    assert len(streaming_mock_server.requests) == 3
+    first, waiting, final = streaming_mock_server.requests
     assert all(
         request.get("model") == "mock-model"
         for request in streaming_mock_server.requests
     )
-    assert "vibe-advisor" in json.dumps(
-        streaming_mock_server.requests[0].get("messages", [])
-    )
+    system = json.dumps(first.get("messages", []))
+    assert "vibe-advisor" in system
+    assert "standalone `wait`" in system
+    assert _ADVICE not in json.dumps(waiting.get("messages", []))
+    assert json.loads(tool_result_content(final, call_id=_WAIT_CALL)) == {
+        "reason": "input_available"
+    }
+    assert _ADVICE in json.dumps(final.get("messages", []))
     advisor_request, advisor_after_denial = advisor.requests
     assert advisor_request.get("model") == _MODEL_ID
     advisor_messages = json.dumps(advisor_request.get("messages", []))

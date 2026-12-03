@@ -217,7 +217,9 @@ new sessions. Use `/advisor` to pick a saved or session-only choice, or
 The main agent chooses when to consult, such as before a consequential
 decision or after a repeated failure. The advisor receives the question and
 relevant evidence in the brief. It replies through a separate child session
-with tool actions and integrations denied. Consultations use the advisor
+with tool actions and integrations denied. The parent receives the result in
+the same turn and can use the standalone `wait` tool when it needs the answer
+before proceeding. Consultations use the advisor
 model's provider and count toward the session family's usage. The subagent
 switch and available-model policy apply to the advisor.
 Vibe reports a configuration issue if a custom profile named `vibe-advisor`

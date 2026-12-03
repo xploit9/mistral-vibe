@@ -11,6 +11,7 @@ from collections.abc import (
 )
 from dataclasses import dataclass, field, replace
 from enum import StrEnum, auto
+from functools import cache
 import hashlib
 import json
 import os
@@ -2633,15 +2634,15 @@ class HarnessProcess:
             await asyncio.to_thread(validate_core_config)
             return derivation
 
-        # Compile the discovered hooks into Core bindings + Runtime handlers. The
-        # catalogue provider is lazy: it only runs the native call when a hook
-        # actually scopes itself to a tool by name. Deriving from default settings is
-        # safe here: only max_iterations/max_tokens vary by UnifiedSessionSettings, and
-        # neither changes core_config's tool set, so the catalog is settings-invariant.
-        # The git status future it waits on is filled by a thread, never the loop
-        # (ProjectContextProvider._git_status), so the wait cannot deadlock.
-        template = await asyncio.to_thread(derive, UnifiedSessionSettings())
-        core_config_json = template.core_config.model_dump_json(exclude_none=True)
+        # Older Harness releases request this catalogue while compiling scoped hooks.
+        # The default settings have the same tool set as the session's settings.
+        @cache
+        def hook_tool_catalog() -> object:
+            template = derive(UnifiedSessionSettings())
+            return tool_catalog_for_config(
+                template.core_config.model_dump_json(exclude_none=True)
+            )
+
         hooks = await asyncio.to_thread(
             compile_foreign_hooks,
             _foreign_hook_definitions(
@@ -2651,7 +2652,7 @@ class HarnessProcess:
                 plugin_hooks=plugin_hooks,
                 session_plugins=plugin_provider.first_bound,
             ),
-            tool_catalog=lambda: tool_catalog_for_config(core_config_json),
+            tool_catalog=hook_tool_catalog,
         )
         # Builtin hooks that the Core must bind for every unified session; the
         # lazy AGENTS.md injection restores the legacy read_file's discovery of
