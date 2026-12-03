@@ -41,7 +41,7 @@ ADVISOR_TOOL_DESCRIPTION = (
     "evidence, omitting credentials and unrelated details. The reply is advisory."
 )
 ADVISOR_UNAVAILABLE = "Advisor unavailable. Continuing with the task."
-_DEADLINE_SECONDS = 18
+_DEADLINE_SECONDS = 60
 _RETRY_START_SECONDS = 6
 _OUTPUT_TOKENS = 768
 _RECOVERY_OUTPUT_TOKENS = 1_536

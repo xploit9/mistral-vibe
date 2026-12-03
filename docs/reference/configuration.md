@@ -221,7 +221,7 @@ short summary of the evidence. The advisor has no tools, and its answer
 returns as a tool result in the same turn.
 
 Vibe permits one such call per turn. Brief provider retries and recovery from
-an empty reply at the output limit share an 18-second deadline. A failure
+an empty reply at the output limit share a 60-second deadline. A failure
 reports a reason and lets the main model continue. Tool filters and
 `[tools.consult_advisor]` permissions apply to this call.
 
