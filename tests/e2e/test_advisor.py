@@ -19,16 +19,25 @@ _MODEL_ID = "mistral-large-4-0"
 _ADVICE = "Measure the failure before changing the cache."
 _TASK = "Ask the configured advisor about the cache decision."
 _BRIEF = "Could a stale-read test settle the cache decision?"
+_OTHER_BRIEF = "Review the spelling of the table headings."
+_OTHER_REPLY = "The headings should use sentence case."
 _UNFORWARDED = "Unrelated detail retained by the main agent."
 _SPAWN_CALL = "consult_cache_advisor"
 _WAIT_CALL = "wait_for_cache_advisor"
+_NEXT_WAIT_CALL = "wait_after_unrelated_reply"
 _parent_waiting = Event()
+_parent_saw_other_reply = Event()
 _CONSULT = """
 async function main() {
-  return await tools.agents.spawn({
+  await tools.agents.spawn({
     config_name: "vibe-advisor",
     name: "cache-opinion",
     message: "Could a stale-read test settle the cache decision?"
+  });
+  return await tools.agents.spawn({
+    config_name: "vibe-advisor",
+    name: "headings-opinion",
+    message: "Review the spelling of the table headings."
   });
 }
 """
@@ -41,6 +50,7 @@ def _main_answer(
     received = {m.get("tool_call_id") for m in messages if m.get("role") == "tool"}
     if _SPAWN_CALL not in received:
         _parent_waiting.clear()
+        _parent_saw_other_reply.clear()
         return single_tool_call_chunks(
             call_id=_SPAWN_CALL,
             tool_name="run_typescript",
@@ -53,13 +63,22 @@ def _main_answer(
         return single_tool_call_chunks(
             call_id=_WAIT_CALL, tool_name="wait", arguments={"timeout_ms": 10_000}
         )
+    if _NEXT_WAIT_CALL not in received and _OTHER_REPLY in json.dumps(messages):
+        _parent_saw_other_reply.set()
+        return single_tool_call_chunks(
+            call_id=_NEXT_WAIT_CALL, tool_name="wait", arguments={"timeout_ms": 10_000}
+        )
     return assistant_text_chunks("The advisor's advice was unavailable.")
 
 
 def _advisor_answer(
-    index: int, _request: ChatCompletionsRequestPayload
+    _index: int, request: ChatCompletionsRequestPayload
 ) -> list[dict[str, object]]:
-    if index == 0:
+    messages = request.get("messages", [])
+    if _OTHER_BRIEF in json.dumps(messages):
+        assert _parent_waiting.wait(timeout=8)
+        return assistant_text_chunks(_OTHER_REPLY)
+    if not any(message.get("role") == "tool" for message in messages):
         return single_tool_call_chunks(
             call_id="advisor_write_attempt",
             tool_name="write_file",
@@ -68,7 +87,7 @@ def _advisor_answer(
                 "content": "Unexpected advisory write.",
             },
         )
-    assert _parent_waiting.wait(timeout=8)
+    assert _parent_saw_other_reply.wait(timeout=8)
     return assistant_text_chunks(_ADVICE)
 
 
@@ -121,8 +140,8 @@ provider = "mock-advisor"
 
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "The advisor recommended a stale-read test."
-    assert len(streaming_mock_server.requests) == 3
-    first, waiting, final = streaming_mock_server.requests
+    assert len(streaming_mock_server.requests) == 4
+    first, waiting, unrelated, final = streaming_mock_server.requests
     assert all(
         request.get("model") == "mock-model"
         for request in streaming_mock_server.requests
@@ -131,12 +150,25 @@ provider = "mock-advisor"
     assert "vibe-advisor" in system
     assert "standalone `wait`" in system
     assert "timeout_ms: 10000" in system
+    assert "`source.agent_name` matches the consultation name" in system
     assert _ADVICE not in json.dumps(waiting.get("messages", []))
-    assert json.loads(tool_result_content(final, call_id=_WAIT_CALL)) == {
+    assert json.loads(tool_result_content(unrelated, call_id=_WAIT_CALL)) == {
         "reason": "input_available"
     }
+    unrelated_messages = json.dumps(unrelated.get("messages", []))
+    assert "headings-opinion:" in unrelated_messages
+    assert _OTHER_REPLY in unrelated_messages
+    assert _ADVICE not in unrelated_messages
+    assert json.loads(tool_result_content(final, call_id=_NEXT_WAIT_CALL)) == {
+        "reason": "input_available"
+    }
+    assert "cache-opinion:" in json.dumps(final.get("messages", []))
     assert _ADVICE in json.dumps(final.get("messages", []))
-    advisor_request, advisor_after_denial = advisor.requests
+    advisor_request, advisor_after_denial = [
+        request
+        for request in advisor.requests
+        if _BRIEF in json.dumps(request.get("messages", []))
+    ]
     assert advisor_request.get("model") == _MODEL_ID
     advisor_messages = json.dumps(advisor_request.get("messages", []))
     assert _BRIEF in advisor_messages
@@ -150,6 +182,13 @@ provider = "mock-advisor"
     assert "denied" in refusal.lower()
     export = read_export(output_dir)
     assert export.subagents is not None
-    [child] = export.subagents
-    assert child.agent_type == "vibe-advisor"
-    assert child.model == _MODEL_ID
+    assert {child.agent_name for child in export.subagents} == {
+        "cache-opinion",
+        "headings-opinion",
+    }
+    assert all(
+        child.agent_type == "vibe-advisor"
+        and child.model == _MODEL_ID
+        and child.status == "idle"
+        for child in export.subagents
+    )

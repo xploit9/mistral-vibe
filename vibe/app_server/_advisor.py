@@ -28,14 +28,16 @@ async function main() {
 }
 ```
 
-Use a fresh name and put one question and the evidence it needs in `message`.
+Give each new consultation a fresh name and put one question and the evidence it
+needs in `message`. For a related follow-up, message the same advisor if it is idle.
 
-Continue independent work while the advisor runs. Read any advisor result already
-delivered to the main turn. Use the standalone `wait` tool with `timeout_ms: 10000`
-when the result is pending and you need it to proceed. After a timeout, check the
-named child once with `tools.agents.list`. Wait again only while it is running
-and you need its answer. Assess the advice and make the final decision using
-your evidence.
+Continue independent work while the advisor runs. Use only a completed subagent
+notification whose `source.agent_name` matches the consultation name. For a follow-up,
+use the new reply. The standalone `wait` can wake for any session input. Check for
+the named reply after each wake. If it is still pending, check the named child with
+`tools.agents.list`. Use at most three `wait` calls with `timeout_ms: 10000` while
+you need its answer. If the child failed, is gone, or did not reply within that
+budget, proceed with your evidence. The final decision is yours.
 """
 _ADVISOR_INSTRUCTIONS = """\
 Review the question and the evidence in the main agent's brief.

@@ -262,6 +262,9 @@ class SpawnTarget(SubagentModel):
     child_session_id: str = Field(min_length=1, pattern=_SESSION_ID_PATTERN.pattern)
     command: ChildGenerationRef
     child_command_id: str = Field(min_length=1)
+    evicted_agent_name: str | None = Field(
+        default=None, min_length=1, exclude_if=lambda name: name is None
+    )
 
 
 class WaitTarget(SubagentModel):

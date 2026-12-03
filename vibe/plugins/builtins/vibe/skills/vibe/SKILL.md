@@ -1166,8 +1166,10 @@ When `advisor_model` selects an available model, Vibe also offers
 `vibe-advisor` for a second opinion. The advisor receives the focused brief and
 replies without tool access. It uses its own model and shares the session's
 subagent limits and usage budget. An empty `advisor_model` disables it.
-The runtime delivers its result to the parent turn. Use the standalone `wait`
-tool with a bounded timeout when the parent needs the result before proceeding.
+The parent looks for a completed reply from the named advisor, since the
+standalone `wait` tool can wake for other session input. A finished advisor
+stays idle for related follow-ups. If a spawn needs its slot, the spawn result
+shows which idle child was closed.
 
 For independent work, give each child a self-contained brief and distinct edit
 scope. The parent waits for the reports it needs, checks the evidence and

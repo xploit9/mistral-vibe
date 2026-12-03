@@ -110,7 +110,9 @@ pub fn groups_with_tools(entry: &HistoryEntry) -> bool {
             let Some(detail) = effect.detail.as_ref() else {
                 return true;
             };
-            detail.tool_name.as_deref() != Some("shell") && !effect.is_question()
+            detail.tool_name.as_deref() != Some("shell")
+                && !effect.is_question()
+                && !(effect.is_subagent() && !effect.warnings().is_empty())
         }
         _ => false,
     }

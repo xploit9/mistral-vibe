@@ -1966,6 +1966,15 @@ def _completed_effect_entry(  # noqa: PLR0914 - one cohesive effect entry
         message = _settled_message(existing) or f"{title} completed"
         output = serialized
         display: JsonObject = {"success": True, "message": message}
+        if (
+            isinstance(observation.call, RustRuntimeBuiltinToolCall)
+            and observation.call.name == "agents.spawn"
+            and result.meta is not None
+            and isinstance(subagent := result.meta.get("mistral.vibe.subagent"), dict)
+            and isinstance(evicted := subagent.get("evictedAgentName"), str)
+            and evicted
+        ):
+            display["warnings"] = [f"Closed {evicted} to make room."]
         note = _approval_note(result)
         if note is not None:
             display["approvalNote"] = note

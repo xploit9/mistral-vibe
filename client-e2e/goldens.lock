@@ -283,6 +283,7 @@ conversation/subagent_child_history c774d4977819
 
 conversation/subagent_completed_result 417dfe49e8fd
 
+conversation/subagent_eviction c774d4977819
 conversation/subagent_failed_result a417d3897938
 
 conversation/subagent_failed_stays_listed c774d4977819
