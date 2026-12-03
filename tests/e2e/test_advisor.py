@@ -130,6 +130,7 @@ provider = "mock-advisor"
     system = json.dumps(first.get("messages", []))
     assert "vibe-advisor" in system
     assert "standalone `wait`" in system
+    assert "timeout_ms: 10000" in system
     assert _ADVICE not in json.dumps(waiting.get("messages", []))
     assert json.loads(tool_result_content(final, call_id=_WAIT_CALL)) == {
         "reason": "input_available"
