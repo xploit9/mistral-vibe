@@ -15,7 +15,6 @@ from mistralai_vibe_local_harness.protocol import (
 from mistralai_vibe_local_harness.vibe._local_actions import HookNoticeData
 from vibe.app_server._advisor import (
     ADVISOR_HOOK_ID,
-    ADVISOR_UNAVAILABLE,
     AdvisorUnavailableError,
     advisor_model_alias,
     request_advice,
@@ -90,6 +89,7 @@ def bind_automatic_advisor(
                 )
             )
         model = config.models[alias]
+        notice_content = f"{model.display_name or model.alias} reviewed this turn."
         try:
             advice = await request_advice(
                 config,
@@ -98,8 +98,9 @@ def bind_automatic_advisor(
                 credentials_for=credentials_for,
                 budget=context.config.completion_budget,
             )
-        except AdvisorUnavailableError:
+        except AdvisorUnavailableError as exc:
             advice = ""
+            notice_content = str(exc)
 
         if advice:
             result = RustPreAgentTurnContinue(
@@ -119,11 +120,7 @@ def bind_automatic_advisor(
                     turn_id=context.turn_id,
                     hook_name="Advisor",
                     status="ok" if advice else "warning",
-                    content=(
-                        f"{model.display_name or model.alias} reviewed this turn."
-                        if advice
-                        else ADVISOR_UNAVAILABLE
-                    ),
+                    content=notice_content,
                 )
             )
         return RustPreAgentTurnHookResult(output=result)

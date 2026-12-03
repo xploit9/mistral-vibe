@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
+from functools import partial
+from http import HTTPStatus
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -41,7 +43,9 @@ ADVISOR_TOOL_DESCRIPTION = (
 )
 ADVISOR_UNAVAILABLE = "Advisor unavailable. Continuing with the task."
 _DEADLINE_SECONDS = 18
-_OUTPUT_TOKENS = 512
+_RETRY_START_SECONDS = 6
+_OUTPUT_TOKENS = 768
+_RECOVERY_OUTPUT_TOKENS = 1_536
 ADVISOR_GUIDANCE = """\
 ## Advisor
 
@@ -100,7 +104,12 @@ class AdvisorConsultResult(BaseModel):
 
 
 class AdvisorUnavailableError(ValueError):
-    pass
+    def __init__(self, detail: str = "") -> None:
+        super().__init__(
+            f"Advisor unavailable. {detail} Continuing with the task."
+            if detail
+            else ADVISOR_UNAVAILABLE
+        )
 
 
 _ADVISOR_INSTRUCTIONS = """\
@@ -157,33 +166,86 @@ async def request_advice(
     credentials_for: Callable[[str], ProviderCredentialProvider],
     budget: SharedCompletionBudget | None,
 ) -> str:
+    from mistralai_vibe_local_harness.vibe import UtilityCompletionError
+
+    messages = [
+        LLMMessage(role=Role.system, content=_REVIEW_INSTRUCTIONS),
+        LLMMessage(role=Role.user, content=brief),
+    ]
+    model_cap = model.max_output_tokens or _RECOVERY_OUTPUT_TOKENS
+    initial_cap = min(_OUTPUT_TOKENS, model_cap)
+    recovery_cap = min(_RECOVERY_OUTPUT_TOKENS, model_cap)
+
     try:
         async with asyncio.timeout(_DEADLINE_SECONDS):
             provider = config.get_provider_for_model(model)
-            reply = await complete_once(
+            transport = CompletionTransport.from_config(config)
+            transport = replace(
+                transport,
+                retry_budget_s=min(transport.retry_budget_s, _RETRY_START_SECONDS),
+            )
+            finish_review = partial(
+                complete_once,
                 provider=provider,
                 model=model,
-                messages=[
-                    LLMMessage(role=Role.system, content=_REVIEW_INSTRUCTIONS),
-                    LLMMessage(role=Role.user, content=brief),
-                ],
-                max_tokens=_OUTPUT_TOKENS,
-                max_output_tokens=_OUTPUT_TOKENS,
+                messages=messages,
                 thinking="off",
                 metadata={},
-                transport=replace(
-                    CompletionTransport.from_config(config), retry_budget_s=0
-                ),
+                transport=transport,
                 credentials=credentials_for(provider.name),
                 pricing=completion_pricing(model),
                 budget=budget,
             )
+            reply = await finish_review(
+                max_tokens=initial_cap, max_output_tokens=initial_cap
+            )
+            if (
+                not reply.text.strip()
+                and reply.finish_reason == "length"
+                and config.output_limit_retries
+                and recovery_cap > initial_cap
+            ):
+                reply = await finish_review(
+                    max_tokens=recovery_cap, max_output_tokens=recovery_cap
+                )
+    except TimeoutError as exc:
+        logger.warning("Advisor %s reached the response deadline", model.alias)
+        raise AdvisorUnavailableError(
+            "The review reached its response deadline."
+        ) from exc
+    except UtilityCompletionError as exc:
+        logger.warning(
+            "Advisor %s failed (%s, HTTP %s)",
+            model.alias,
+            type(exc.__cause__ or exc).__name__,
+            exc.status,
+        )
+        if exc.status == HTTPStatus.TOO_MANY_REQUESTS:
+            detail = "The provider rate limited the request."
+        elif exc.status in {HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN}:
+            detail = "The provider rejected sign-in or access."
+        elif exc.status is not None:
+            detail = f"The provider returned HTTP {exc.status}."
+        else:
+            detail = "The advisor request could not complete."
+        raise AdvisorUnavailableError(detail) from exc
     except Exception as exc:
         logger.warning("Advisor could not review the brief (%s)", type(exc).__name__)
-        raise AdvisorUnavailableError(ADVISOR_UNAVAILABLE) from exc
-    if not (advice := reply.text.strip()):
-        raise AdvisorUnavailableError(ADVISOR_UNAVAILABLE)
-    return advice
+        raise AdvisorUnavailableError() from exc
+    if advice := reply.text.strip():
+        return advice
+    logger.warning(
+        "Advisor %s returned no advice (finish=%s, output_tokens=%s)",
+        model.alias,
+        reply.finish_reason,
+        reply.usage.output_tokens,
+    )
+    detail = (
+        "The model reached its output limit before returning advice."
+        if reply.finish_reason == "length"
+        else "The model returned no advice."
+    )
+    raise AdvisorUnavailableError(detail)
 
 
 async def consult_mid_turn(
@@ -195,7 +257,7 @@ async def consult_mid_turn(
 ) -> AdvisorConsultResult:
     alias = advisor_model_alias(config)
     if not alias or credentials_for is None:
-        raise AdvisorUnavailableError(ADVISOR_UNAVAILABLE)
+        raise AdvisorUnavailableError()
     advice = await request_advice(
         config,
         config.models[alias],

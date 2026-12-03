@@ -218,7 +218,9 @@ Vibe automatically requests a brief second opinion before the main model starts
 a work turn. It sends up to 6,000 characters of the turn's text to the advisor
 model's provider. Vibe skips startup and short acknowledgements. The advisor
 has no tools. The main agent receives any guidance in the same turn, and Vibe
-continues if the call fails or reaches its 18-second limit.
+continues if the call fails or reaches its 18-second limit. Brief provider retries
+and recovery from an empty reply at the output limit share that deadline. When
+recovery fails, the advisor notice gives the reason.
 
 During a turn, the main model can call `consult_advisor` when new evidence raises
 a difficult decision or a failure keeps recurring. It sends one focused question

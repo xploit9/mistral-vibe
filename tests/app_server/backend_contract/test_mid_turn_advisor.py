@@ -79,6 +79,13 @@ async def test_consult_after_work_and_receive_advice_in_the_same_turn(
             assert not payload.get("tools")
             if _QUESTION in text:
                 assert _EVIDENCE in text and _TASK not in text
+                if "provider rate limit" not in trace:
+                    trace.append("provider rate limit")
+                    return httpx.Response(
+                        429,
+                        headers={"Retry-After": "1"},
+                        json={"message": "Temporary limit"},
+                    )
                 trace.append("consultation")
                 return reply(_ADVICE)
             trace.append("opening review")
@@ -105,6 +112,7 @@ async def test_consult_after_work_and_receive_advice_in_the_same_turn(
     assert trace == [
         "opening review",
         "evidence gathered",
+        "provider rate limit",
         "consultation",
         "advice delivered",
         "repeat refused",
