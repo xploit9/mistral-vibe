@@ -2,11 +2,13 @@ from __future__ import annotations
 
 from collections.abc import Callable
 import json
+from pathlib import Path
 
 import httpx
 import pytest
 import respx
 
+from vibe.app_server.host import AppServerHost
 from vibe.app_server.protocol import ConfigWriteOpWire
 from vibe.app_server.session import AppServerSession
 
@@ -131,3 +133,29 @@ async def test_advisor_choice_reaches_the_current_session(
     _ = [event async for event in session.act("Verify the advisor is off.")]
     assert len(consulted) == 1
     assert "unknown subagent type" in root_requests[-1].lower()
+
+
+@pytest.mark.both_paths
+@pytest.mark.asyncio
+async def test_advisor_cannot_report_an_unrelated_profile_as_bound(
+    backend_contract_host: AppServerHost, config_dir: Path
+) -> None:
+    agents = config_dir / "agents"
+    agents.mkdir(exist_ok=True)
+    (agents / "vibe-advisor.toml").write_text(
+        'description = "Local reviewer"\nagent_type = "subagent"\n', encoding="utf-8"
+    )
+    session = await backend_contract_host.open_session()
+    try:
+        changed = await session.resources.config.write(
+            [ConfigWriteOpWire(op="set", path="/advisor_model", value=_MODEL)],
+            reason="advisor choice",
+        )
+        assert not changed.rejected
+        assert changed.runtime.config.advisor_model == ""
+        assert any(
+            "vibe-advisor" in issue.message and "could not be bound" in issue.message
+            for issue in changed.runtime.issues
+        )
+    finally:
+        await session.close()

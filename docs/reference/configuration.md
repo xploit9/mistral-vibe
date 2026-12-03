@@ -220,6 +220,8 @@ relevant evidence in the brief. It replies through a separate child session
 with tool actions and integrations denied. Consultations use the advisor
 model's provider and count toward the session family's usage. The subagent
 switch and available-model policy apply to the advisor.
+Vibe reports a configuration issue if a custom profile named `vibe-advisor`
+prevents the built-in advisor from loading.
 
 ## Settings Vibe does not use
 

@@ -2227,6 +2227,11 @@ class HarnessProcess:
                 ),
                 reserved=plugin_agent_names(plugin_agents),
             )
+            advisor_binding_ok = advisor is None or any(
+                profile.agent_type == advisor.name
+                and profile.profile_path == str(advisor.source_path)
+                for profile in agent_types.profiles
+            )
             profile_prompt, prompt_issue = _agent_profile_prompt(active_profile)
             smart_approve_slot = SmartApproveSlot(
                 lambda: ClassifierRoute(
@@ -2303,6 +2308,7 @@ class HarnessProcess:
                     hooks_count=len(hook_result.hooks) + len(plugin_hooks),
                     auto_approve=options.auto_approve,
                     compaction_threshold=model_facts.agent.compaction_threshold,
+                    advisor_binding_ok=advisor_binding_ok,
                 ),
                 skill_payloads=skills.payloads,
                 registry_versions=skills.registry_versions,
@@ -2326,12 +2332,7 @@ class HarnessProcess:
                         surface=client_surface(entrypoint),
                         base=options.system_prompt or profile_prompt,
                         loadable_skills=skills.model_payloads.keys(),
-                        advisor_available=advisor is not None
-                        and any(
-                            definition.name == advisor.name
-                            and definition.path == str(advisor.source_path)
-                            for definition in agent_types.definitions
-                        ),
+                        advisor_available=advisor is not None and advisor_binding_ok,
                         extra=active_profile.instructions,
                         sandbox_workspace=sandbox_workspace,
                         sandbox_roots=sandbox_roots,
@@ -3386,6 +3387,7 @@ def build_unified_runtime_snapshot(
     hooks_count: int = 0,
     auto_approve: bool = False,
     compaction_threshold: int | None = None,
+    advisor_binding_ok: bool = True,
 ) -> RuntimeSnapshot:
     """Project the layered config into the runtime state the client observes.
 
@@ -3408,6 +3410,13 @@ def build_unified_runtime_snapshot(
             for warning in agents.restore_warnings
         ),
     ]
+    if not advisor_binding_ok:
+        runtime_issues.append(
+            ConfigIssue(
+                file="advisor_model",
+                message="The advisor profile 'vibe-advisor' could not be bound in this session.",
+            )
+        )
     if auto_approve and not config.enable_auto_approve:
         runtime_issues.append(
             ConfigIssue(
@@ -3429,6 +3438,7 @@ def build_unified_runtime_snapshot(
         config=project_config_view(
             config,
             active_model_pinned=active_model_is_pinned(config_orchestrator),
+            advisor_binding_ok=advisor_binding_ok,
             image_fallback=True,
         ),
         active_agent=selection.active,

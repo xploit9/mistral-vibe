@@ -86,6 +86,7 @@ def project_config_view(
     *,
     active_model_pinned: bool = False,
     awaiting_experiment_model: bool = False,
+    advisor_binding_ok: bool = True,
     # Whether the caller's backend can show a blind model a description in
     # place of the pixels. Only the Unified one can, so the legacy projection
     # keeps reporting the active model's own vision.
@@ -111,7 +112,7 @@ def project_config_view(
             route_facts=active_facts,
         ),
         active_model_pinned=active_model_pinned,
-        advisor_model=advisor_model_alias(config),
+        advisor_model=advisor_model_alias(config) if advisor_binding_ok else "",
         images_supported=active_model.supports_images or describable,
         awaiting_experiment_model=awaiting_experiment_model,
         # The configured default, never the active model: clients render it as
