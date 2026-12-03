@@ -34,7 +34,7 @@ from vibe.app_server._admin_config import (
     OrgConfigReport,
     OrgConfigSource,
 )
-from vibe.app_server._advisor import ADVISOR_GUIDANCE, advisor_profile
+from vibe.app_server._advisor import ADVISOR_GUIDANCE, ADVISOR_NAME, advisor_profile
 from vibe.app_server._agent_types import (
     AgentToolCatalogue,
     AgentTypeSource,
@@ -2659,6 +2659,26 @@ class HarnessProcess:
         # subdirectory docs (see _agents_md_hooks). The handler is registered
         # Host-globally, so only the binding rides the session here.
         hooks = merge_agents_md_hook(hooks)
+        from vibe.app_server._advisor_hook import bind_automatic_advisor
+
+        hooks = bind_automatic_advisor(
+            hooks,
+            get_config=lambda: config_orchestrator.config,
+            credentials_for=credentials_for,
+            pricing_for=completion_pricing,
+            profile_available=lambda session_id: (
+                ADVISOR_NAME not in agents.available_agents
+                and all(
+                    failure.name != ADVISOR_NAME for failure in agents.load_failures
+                )
+                and ADVISOR_NAME
+                not in plugin_agent_names(
+                    (
+                        plugin_provider.bound(session_id) or plugins
+                    ).materialized.resolution.agents
+                )
+            ),
+        )
         scoped_post_agent_hooks, main_post_agent_hooks = _post_agent_hook_counts(
             hook_result, plugin_hooks
         )

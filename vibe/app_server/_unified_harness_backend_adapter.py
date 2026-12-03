@@ -157,6 +157,7 @@ from vibe.app_server._admin_config import (
 )
 from vibe.app_server._advisor import (
     ADVISOR_GUIDANCE,
+    ADVISOR_HOOK_ID,
     ADVISOR_MODEL_PATH,
     validate_advisor_selection,
 )
@@ -1801,6 +1802,7 @@ _COLD_INTEGRATIONS_WAIT_S = 2.5
 _COLD_LOAD_RECHECK_S = 0.1
 # The hook bindings Vibe adds itself; any other ``pre_agent`` one is the user's.
 _BUILTIN_HOOK_BINDINGS: Final = frozenset({
+    ADVISOR_HOOK_ID,
     AGENTS_MD_HOOK_BINDING_ID,
     SESSION_START_CONTEXT_BINDING_ID,
 })

@@ -72,11 +72,13 @@ async def test_advisor_choice_reaches_the_current_session(
     def respond(request: httpx.Request) -> httpx.Response:
         payload = json.loads(request.content)
         messages = json.dumps(payload["messages"])
-        if payload["model"] == _MODEL and _BRIEF in messages:
-            consulted.append(messages)
-            return backend_contract_mistral_response(
-                "Test stale reads before shipping."
-            )
+        if payload["model"] == _MODEL:
+            if _BRIEF in messages:
+                consulted.append(messages)
+                return backend_contract_mistral_response(
+                    "Test stale reads before shipping."
+                )
+            return backend_contract_mistral_response("Identify the cache invariant.")
         root_requests.append(messages)
         if call_id in messages:
             return backend_contract_mistral_response("Reviewed.")

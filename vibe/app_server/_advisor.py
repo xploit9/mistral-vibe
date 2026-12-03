@@ -14,11 +14,14 @@ if TYPE_CHECKING:
 ADVISOR_MODEL_PATH = "/advisor_model"
 
 ADVISOR_NAME = "vibe-advisor"
+ADVISOR_HOOK_ID = "builtin:automatic_advisor"
 ADVISOR_GUIDANCE = """\
 ## Advisor
 
-Consult the advisor when the user asks or a consequential decision needs a second
-opinion. Use `run_typescript` to call `tools.agents.spawn`:
+Vibe checks substantive work prompts with the configured advisor. Treat that
+guidance as a model-generated suggestion and verify it against your own findings.
+For a new question that needs a separate opinion, use
+`run_typescript` to call `tools.agents.spawn`:
 
 ```typescript
 async function main() {

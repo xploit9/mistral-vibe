@@ -214,14 +214,16 @@ TOML.
 new sessions. Use `/advisor` to pick a saved or session-only choice, or
 `/advisor off` to disable it. The active model still runs the session.
 
-The main agent chooses when to consult, such as before a consequential
-decision or after a repeated failure. The advisor receives the question and
-relevant evidence in the brief. It replies through a separate child session
-with tool actions and integrations denied. The parent receives the result in
-the same turn and can use the standalone `wait` tool when it needs the answer
-before proceeding. Consultations use the advisor
-model's provider and count toward the session family's usage. The subagent
-switch and available-model policy apply to the advisor.
+Vibe automatically requests a brief second opinion before the main model starts
+a work turn. It sends up to 6,000 characters of the turn's text to the advisor
+model's provider. Vibe skips startup and short acknowledgements. The advisor
+has no tools. The main agent receives any guidance in the same turn, and Vibe
+continues if the call fails or reaches its 18-second limit.
+
+The main agent can also start a named advisor subagent with a focused brief
+when it needs a more specific review. A finished named advisor stays idle for
+follow-up questions. Advice uses the shared session budget when a limit is set.
+The subagent switch and available-model policy apply to the advisor.
 Vibe reports a configuration issue if a custom profile named `vibe-advisor`
 prevents the built-in advisor from loading.
 

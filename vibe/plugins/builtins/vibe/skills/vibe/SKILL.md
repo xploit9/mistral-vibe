@@ -1162,10 +1162,14 @@ with grep, file reading and skill loading. It starts this profile by passing
 parent's tool restrictions and the profile narrows them further.
 Pass the task in `message`. A named profile supplies the child's instructions.
 
-When `advisor_model` selects an available model, Vibe also offers
-`vibe-advisor` for a second opinion. The advisor receives the focused brief and
-replies without tool access. It uses its own model and shares the session's
-subagent limits and usage budget. An empty `advisor_model` disables it.
+When `advisor_model` selects an available model, Vibe automatically gets a
+tool-free second opinion on work prompts. The advisor receives bounded text
+from the current turn. Its guidance is available before the main model starts.
+Vibe skips short acknowledgements and continues if the advisor is unavailable.
+An empty `advisor_model` disables it.
+
+The main agent can also use `vibe-advisor` for a focused review with a brief it
+chooses. The named advisor shares the session's subagent limits and usage budget.
 The parent looks for a completed reply from the named advisor, since the
 standalone `wait` tool can wake for other session input. A finished advisor
 stays idle for related follow-ups. If a spawn needs its slot, the spawn result

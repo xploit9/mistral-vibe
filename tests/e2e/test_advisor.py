@@ -21,6 +21,7 @@ _TASK = "Ask the configured advisor about the cache decision."
 _BRIEF = "Could a stale-read test settle the cache decision?"
 _OTHER_BRIEF = "Review the spelling of the table headings."
 _OTHER_REPLY = "The headings should use sentence case."
+_AUTOMATIC_REPLY = "Check how the cache handles writes."
 _UNFORWARDED = "Unrelated detail retained by the main agent."
 _SPAWN_CALL = "consult_cache_advisor"
 _WAIT_CALL = "wait_for_cache_advisor"
@@ -75,6 +76,8 @@ def _advisor_answer(
     _index: int, request: ChatCompletionsRequestPayload
 ) -> list[dict[str, object]]:
     messages = request.get("messages", [])
+    if _TASK in json.dumps(messages):
+        return assistant_text_chunks(_AUTOMATIC_REPLY)
     if _OTHER_BRIEF in json.dumps(messages):
         assert _parent_waiting.wait(timeout=8)
         return assistant_text_chunks(_OTHER_REPLY)
@@ -148,6 +151,7 @@ provider = "mock-advisor"
     )
     system = json.dumps(first.get("messages", []))
     assert "vibe-advisor" in system
+    assert _AUTOMATIC_REPLY in system
     assert "standalone `wait`" in system
     assert "timeout_ms: 10000" in system
     assert "`source.agent_name` matches the consultation name" in system
