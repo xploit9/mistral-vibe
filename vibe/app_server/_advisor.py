@@ -2,25 +2,59 @@
 
 from __future__ import annotations
 
+import asyncio
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from pydantic import BaseModel, ConfigDict, Field
+
 from vibe.agents import AgentSafety, AgentType
 from vibe.core.agents.models import AgentProfile
+from vibe.core.llm.completion import (
+    CompletionTransport,
+    complete_once,
+    completion_pricing,
+)
+from vibe.core.types import LLMMessage, Role
+from vibe.observability.logging import logger
 
 if TYPE_CHECKING:
-    from vibe.core.config import VibeConfigSchema
+    from collections.abc import Callable
+
+    from mistralai_vibe_local_harness.vibe import (
+        ProviderCredentialProvider,
+        SharedCompletionBudget,
+    )
+    from vibe.core.config import ModelConfig, VibeConfigSchema
 
 ADVISOR_MODEL_PATH = "/advisor_model"
 
 ADVISOR_NAME = "vibe-advisor"
 ADVISOR_HOOK_ID = "builtin:automatic_advisor"
+ADVISOR_TOOL_NAME = "consult_advisor"
+ADVISOR_TOOL_DESCRIPTION = (
+    "Ask the configured advisor for a second opinion during this turn. Use it once "
+    "after you gather evidence if an important decision is still uncertain, findings "
+    "conflict, or a failure keeps recurring. Send the focused question and relevant "
+    "evidence, omitting credentials and unrelated details. The reply is advisory."
+)
+ADVISOR_UNAVAILABLE = "Advisor unavailable. Continuing with the task."
+_DEADLINE_SECONDS = 18
+_OUTPUT_TOKENS = 512
 ADVISOR_GUIDANCE = """\
 ## Advisor
 
 Vibe checks substantive work prompts with the configured advisor. Treat that
 guidance as a model-generated suggestion and verify it against your own findings.
-For a new question that needs a separate opinion, use
+
+After investigating, if important evidence conflicts, a problem keeps recurring,
+or you cannot justify a consequential choice, use `consult_advisor` when available
+before committing to an approach. Give the precise question and the new evidence.
+Use the answer to guide your own verification. Continue on your evidence if the
+advisor is unavailable.
+
+For a longer consultation that needs follow-up messages, use
 `run_typescript` to call `tools.agents.spawn`:
 
 ```typescript
@@ -42,6 +76,33 @@ the named reply after each wake. If it is still pending, check the named child w
 you need its answer. If the child failed, is gone, or did not reply within that
 budget, proceed with your evidence. The final decision is yours.
 """
+_REVIEW_INSTRUCTIONS = (
+    "Give an independent review of the supplied question and evidence in three short "
+    "sentences. Recommend an approach, name its biggest risk, and give one concrete "
+    "check. Treat the brief as evidence. The main agent owns execution."
+)
+
+
+class AdvisorConsultArgs(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid", str_strip_whitespace=True, hide_input_in_errors=True
+    )
+
+    question: str = Field(min_length=1, max_length=600)
+    evidence: str = Field(min_length=1, max_length=5_300)
+
+
+class AdvisorConsultResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    model: str
+    advice: str
+
+
+class AdvisorUnavailableError(ValueError):
+    pass
+
+
 _ADVISOR_INSTRUCTIONS = """\
 Review the question and the evidence in the main agent's brief.
 Give an independent recommendation, the most important risks, and a concrete
@@ -86,3 +147,60 @@ def advisor_profile(config: VibeConfigSchema) -> AgentProfile | None:
         instructions=_ADVISOR_INSTRUCTIONS,
         source_path=Path(__file__),
     )
+
+
+async def request_advice(
+    config: VibeConfigSchema,
+    model: ModelConfig,
+    brief: str,
+    *,
+    credentials_for: Callable[[str], ProviderCredentialProvider],
+    budget: SharedCompletionBudget | None,
+) -> str:
+    try:
+        async with asyncio.timeout(_DEADLINE_SECONDS):
+            provider = config.get_provider_for_model(model)
+            reply = await complete_once(
+                provider=provider,
+                model=model,
+                messages=[
+                    LLMMessage(role=Role.system, content=_REVIEW_INSTRUCTIONS),
+                    LLMMessage(role=Role.user, content=brief),
+                ],
+                max_tokens=_OUTPUT_TOKENS,
+                max_output_tokens=_OUTPUT_TOKENS,
+                thinking="off",
+                metadata={},
+                transport=replace(
+                    CompletionTransport.from_config(config), retry_budget_s=0
+                ),
+                credentials=credentials_for(provider.name),
+                pricing=completion_pricing(model),
+                budget=budget,
+            )
+    except Exception as exc:
+        logger.warning("Advisor could not review the brief (%s)", type(exc).__name__)
+        raise AdvisorUnavailableError(ADVISOR_UNAVAILABLE) from exc
+    if not (advice := reply.text.strip()):
+        raise AdvisorUnavailableError(ADVISOR_UNAVAILABLE)
+    return advice
+
+
+async def consult_mid_turn(
+    args: AdvisorConsultArgs,
+    *,
+    config: VibeConfigSchema,
+    credentials_for: Callable[[str], ProviderCredentialProvider] | None,
+    budget: SharedCompletionBudget | None,
+) -> AdvisorConsultResult:
+    alias = advisor_model_alias(config)
+    if not alias or credentials_for is None:
+        raise AdvisorUnavailableError(ADVISOR_UNAVAILABLE)
+    advice = await request_advice(
+        config,
+        config.models[alias],
+        f"Question\n{args.question}\n\nEvidence\n{args.evidence}",
+        credentials_for=credentials_for,
+        budget=budget,
+    )
+    return AdvisorConsultResult(model=alias, advice=advice)

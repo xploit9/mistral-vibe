@@ -160,7 +160,7 @@ from vibe.core.hooks.models import (
     HookType,
     RuntimeHookDefinition,
 )
-from vibe.core.llm.completion import CompletionTransport
+from vibe.core.llm.completion import CompletionTransport, completion_pricing
 from vibe.core.llm.utility_completion import (
     ensure_utility_models_probed,
     select_utility_model,
@@ -1693,7 +1693,6 @@ class HarnessProcess:
         )
         from mistralai_vibe_local_harness.vibe import (
             FILE_SYSTEM,
-            CompletionPricing,
             HelperCrashCount,
             LocalModelRoute,
             LocalRuntimeAdapterConfig,
@@ -1767,16 +1766,6 @@ class HarnessProcess:
             if options.max_session_tokens is not None or options.max_price is not None
             else None
         )
-
-        def completion_pricing(model: ModelConfig) -> CompletionPricing:
-            # Every route carries its model's price, budgeted or not: a rebuild
-            # whose options lack ``max_price`` (a relocation, say) may adopt a
-            # priced budget. A price of 0, the default, is a free model.
-            return CompletionPricing(
-                input_per_million=model.input_price,
-                output_per_million=model.output_price,
-                cached_input_per_million=model.cached_input_price,
-            )
 
         config_orchestrator = session_config.config_orchestrator
         harness_files = session_config.harness_files
@@ -2439,6 +2428,7 @@ class HarnessProcess:
                                 available_tools,
                                 enabled_tools=config.enabled_tools,
                                 disabled_tools=config.disabled_tools,
+                                advisor=advisor is not None and advisor_binding_ok,
                                 session_spawn=(
                                     spawn_models(config)
                                     if session_spawner is not None
@@ -2665,7 +2655,6 @@ class HarnessProcess:
             hooks,
             get_config=lambda: config_orchestrator.config,
             credentials_for=credentials_for,
-            pricing_for=completion_pricing,
             profile_available=lambda session_id: (
                 ADVISOR_NAME not in agents.available_agents
                 and all(

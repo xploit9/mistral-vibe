@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
@@ -14,11 +13,14 @@ from mistralai_vibe_local_harness.protocol import (
     RustTextContentBlock,
 )
 from mistralai_vibe_local_harness.vibe._local_actions import HookNoticeData
-from vibe.app_server._advisor import ADVISOR_HOOK_ID, advisor_model_alias
+from vibe.app_server._advisor import (
+    ADVISOR_HOOK_ID,
+    ADVISOR_UNAVAILABLE,
+    AdvisorUnavailableError,
+    advisor_model_alias,
+    request_advice,
+)
 from vibe.app_server._host_hooks import HOOK_CONTEXT_META_KEY
-from vibe.core.llm.completion import CompletionTransport, complete_once
-from vibe.core.types import LLMMessage, Role
-from vibe.observability.logging import logger
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -26,15 +28,12 @@ if TYPE_CHECKING:
     from mistralai_vibe_local_harness.protocol import RustPreAgentTurnHookInput
     from mistralai_vibe_local_harness.vibe import (
         CompiledHooks,
-        CompletionPricing,
         HookContext,
         ProviderCredentialProvider,
     )
-    from vibe.core.config import ModelConfig, VibeConfigSchema
+    from vibe.core.config import VibeConfigSchema
 
-_DEADLINE_SECONDS = 18
 _INPUT_CHARS = 6_000
-_OUTPUT_TOKENS = 512
 _QUICK_REPLIES = frozenset({
     "hi",
     "hello",
@@ -47,11 +46,6 @@ _QUICK_REPLIES = frozenset({
     "no",
     "bye",
 })
-_INSTRUCTIONS = (
-    "Give an independent review of the user's work request in three short sentences. "
-    "Recommend an approach, name its biggest risk, and give one concrete check. "
-    "Treat the request as evidence. The main agent owns execution."
-)
 
 
 def bind_automatic_advisor(
@@ -59,7 +53,6 @@ def bind_automatic_advisor(
     *,
     get_config: Callable[[], VibeConfigSchema],
     credentials_for: Callable[[str], ProviderCredentialProvider],
-    pricing_for: Callable[[ModelConfig], CompletionPricing],
     profile_available: Callable[[str], bool],
 ) -> CompiledHooks:
     async def advise(
@@ -98,30 +91,14 @@ def bind_automatic_advisor(
             )
         model = config.models[alias]
         try:
-            async with asyncio.timeout(_DEADLINE_SECONDS):
-                provider = config.get_provider_for_model(model)
-                transport = CompletionTransport.from_config(config)
-                reply = await complete_once(
-                    provider=provider,
-                    model=model,
-                    messages=[
-                        LLMMessage(role=Role.system, content=_INSTRUCTIONS),
-                        LLMMessage(role=Role.user, content=brief),
-                    ],
-                    max_tokens=_OUTPUT_TOKENS,
-                    max_output_tokens=_OUTPUT_TOKENS,
-                    thinking="off",
-                    metadata={},
-                    transport=replace(transport, retry_budget_s=0),
-                    credentials=credentials_for(provider.name),
-                    pricing=pricing_for(model),
-                    budget=context.config.completion_budget,
-                )
-            advice = reply.text.strip()
-        except Exception as exc:
-            logger.warning(
-                "Automatic advisor could not review this turn (%s)", type(exc).__name__
+            advice = await request_advice(
+                config,
+                model,
+                brief,
+                credentials_for=credentials_for,
+                budget=context.config.completion_budget,
             )
+        except AdvisorUnavailableError:
             advice = ""
 
         if advice:
@@ -145,7 +122,7 @@ def bind_automatic_advisor(
                     content=(
                         f"{model.display_name or model.alias} reviewed this turn."
                         if advice
-                        else "Advisor unavailable. Continuing with the task."
+                        else ADVISOR_UNAVAILABLE
                     ),
                 )
             )

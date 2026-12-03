@@ -38,6 +38,7 @@ from pydantic import BaseModel
 from mistralai_vibe_local_harness.protocol import RustRuntimeBuiltinToolName
 from mistralai_vibe_local_harness.vibe import PathSpace, sandbox_path
 from mistralai_vibe_local_harness.vibe._permissions import PermissionOutcome
+from vibe.app_server._advisor import ADVISOR_TOOL_NAME
 from vibe.app_server._cron import CRON_TOOL_NAME
 from vibe.app_server._project_moves import (
     LIST_PROJECTS_TOOL_NAME,
@@ -98,6 +99,7 @@ _SHELL_TOOL_SOURCES = frozenset({"bash", "powershell", "git_bash"})
 # nothing. Marking seen, renaming and pinning only update session metadata. These tools
 # are allowed by default; explicit per-tool permissions still take precedence.
 _ALLOWED_BY_DEFAULT = frozenset({
+    ADVISOR_TOOL_NAME,
     CRON_TOOL_NAME,
     LIST_PROJECTS_TOOL_NAME,
     LIST_SESSIONS_TOOL_NAME,

@@ -159,6 +159,8 @@ from vibe.app_server._advisor import (
     ADVISOR_GUIDANCE,
     ADVISOR_HOOK_ID,
     ADVISOR_MODEL_PATH,
+    ADVISOR_TOOL_NAME,
+    consult_mid_turn,
     validate_advisor_selection,
 )
 from vibe.app_server._agents_md_hooks import (
@@ -5176,6 +5178,12 @@ class UnifiedHarnessBackendHostAdapter:  # noqa: PLR0904 - implements app-server
         """The tools the app server runs for a Session of ``context``."""
         vibe = context.vibe_tools.runner_factory(
             context.storage_root,
+            consult_advisor=lambda args: consult_mid_turn(
+                args,
+                config=context.config_orchestrator.config,
+                credentials_for=context.provider_credentials,
+                budget=context.completion_budget.budget,
+            ),
             scheduled_loops=self.cron_scheduler,
             session_spawner=context.session_spawner,
             session_origin=self.spawn_origin,
@@ -5211,10 +5219,10 @@ class UnifiedHarnessBackendHostAdapter:  # noqa: PLR0904 - implements app-server
                 VIBE_TOOL_GROUP: vibe,
                 **dict.fromkeys(context.client_tools.group_names, client),
             },
-            # A subagent must not end or replace its root's goal, nor move its session.
+            # The advisor, goals and project moves belong to the main agent.
             root_only=frozenset(
                 f"{VIBE_TOOL_GROUP}.{name}"
-                for name in (*GOAL_TOOL_NAMES, *PROJECT_TOOL_NAMES)
+                for name in (ADVISOR_TOOL_NAME, *GOAL_TOOL_NAMES, *PROJECT_TOOL_NAMES)
             ),
         )
 

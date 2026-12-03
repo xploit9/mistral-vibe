@@ -401,6 +401,7 @@ def test_the_group_disappears_when_all_tools_are_filtered_out() -> None:
 def test_todo_is_routed_to_the_name_its_permission_is_configured_under() -> None:
     assert VIBE_PROVIDED_TOOL_NAMES == {
         f"{VIBE_TOOL_GROUP}.{TODO_TOOL_NAME}": "todo",
+        f"{VIBE_TOOL_GROUP}.consult_advisor": "consult_advisor",
         f"{VIBE_TOOL_GROUP}.{CRON_TOOL_NAME}": "cron",
         f"{VIBE_TOOL_GROUP}.{START_SESSION_TOOL_NAME}": "start_session",
         f"{VIBE_TOOL_GROUP}.list_sessions": "list_sessions",
@@ -421,6 +422,7 @@ def test_todo_is_routed_to_the_name_its_permission_is_configured_under() -> None
     }
     assert VIBE_PROVIDED_TOOL_MODES == {
         TODO_TOOL_NAME: "ask",
+        "consult_advisor": "ask",
         CRON_TOOL_NAME: "ask",
         "list_sessions": "ask",
         "read_session": "ask",

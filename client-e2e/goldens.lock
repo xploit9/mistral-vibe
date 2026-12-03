@@ -259,6 +259,8 @@ conversation/image_attachment b32ccac407de
 
 conversation/interrupt_marker_after_live_snapshot d94e6a75cdcb
 
+conversation/mid_turn_advisor c774d4977819
+
 conversation/multi_turn 267b611a6427
 
 conversation/overlapping_approval_question a241dbdd05f0

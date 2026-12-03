@@ -220,10 +220,17 @@ model's provider. Vibe skips startup and short acknowledgements. The advisor
 has no tools. The main agent receives any guidance in the same turn, and Vibe
 continues if the call fails or reaches its 18-second limit.
 
-The main agent can also start a named advisor subagent with a focused brief
-when it needs a more specific review. A finished named advisor stays idle for
-follow-up questions. Advice uses the shared session budget when a limit is set.
-The subagent switch and available-model policy apply to the advisor.
+During a turn, the main model can call `consult_advisor` when new evidence raises
+a difficult decision or a failure keeps recurring. It sends one focused question
+and a short summary of the evidence. The result returns to the same turn as a
+tool result. Vibe permits one such call per turn and continues if the advisor
+is unavailable. Tool filters and `[tools.consult_advisor]` permissions apply to
+this call.
+
+For longer consultations, the main agent can start a named advisor subagent.
+A finished named advisor stays idle for follow-up questions. Advice uses the
+shared session budget when a limit is set. The subagent switch and available-model
+policy apply to the advisor.
 Vibe reports a configuration issue if a custom profile named `vibe-advisor`
 prevents the built-in advisor from loading.
 

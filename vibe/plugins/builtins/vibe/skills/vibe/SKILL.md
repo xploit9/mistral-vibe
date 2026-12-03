@@ -1168,8 +1168,13 @@ from the current turn. Its guidance is available before the main model starts.
 Vibe skips short acknowledgements and continues if the advisor is unavailable.
 An empty `advisor_model` disables it.
 
-The main agent can also use `vibe-advisor` for a focused review with a brief it
-chooses. The named advisor shares the session's subagent limits and usage budget.
+The main agent can call `consult_advisor` once during a turn when evidence conflicts,
+a failure keeps recurring, or a consequential choice remains uncertain. Send a
+focused question and the evidence that matters. The advice returns in the same
+turn and uses the shared session budget.
+
+The main agent can also start a named `vibe-advisor` for a longer consultation.
+The named advisor shares the session's subagent limits and usage budget.
 The parent looks for a completed reply from the named advisor, since the
 standalone `wait` tool can wake for other session input. A finished advisor
 stays idle for related follow-ups. If a spawn needs its slot, the spawn result
