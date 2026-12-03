@@ -167,8 +167,6 @@ conversation/ask_user_question_transcript_click dbf2f6bc5116
 
 conversation/ask_user_question_wrap 86440408050c
 
-conversation/automatic_advisor c774d4977819
-
 conversation/bash_empty_expand 33ae934d7f9a
 
 conversation/bash_failed_expand c774d4977819

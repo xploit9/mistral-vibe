@@ -1162,16 +1162,12 @@ with grep, file reading and skill loading. It starts this profile by passing
 parent's tool restrictions and the profile narrows them further.
 Pass the task in `message`. A named profile supplies the child's instructions.
 
-When `advisor_model` selects an available model, Vibe automatically gets a
-tool-free second opinion on work prompts. The advisor receives bounded text
-from the current turn. Its guidance is available before the main model starts.
-Vibe skips short acknowledgements and continues if the advisor is unavailable.
-An empty `advisor_model` disables it.
-
-The main agent can call `consult_advisor` once during a turn when evidence conflicts,
-a failure keeps recurring, or a consequential choice remains uncertain. Send a
-focused question and the evidence that matters. The advice returns in the same
-turn and uses the shared session budget.
+When `advisor_model` selects an available model, start by gathering your own
+evidence. Call `consult_advisor` once during the turn if evidence conflicts,
+a failure keeps recurring, or a consequential choice remains uncertain. Send
+a focused question and the evidence that matters. The tool-free advice returns
+in the same turn and uses the shared session budget. An empty `advisor_model`
+disables it.
 
 The main agent can also start a named `vibe-advisor` for a longer consultation.
 The named advisor shares the session's subagent limits and usage budget.

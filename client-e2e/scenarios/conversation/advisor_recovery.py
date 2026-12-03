@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 from e2e.app_server.events import (
+    _added,
+    _entry,
     assistant_msg,
-    hook_completed,
-    hook_run_completed,
-    hook_run_started,
     turn_completed,
     turn_started,
     user_msg,
@@ -14,20 +13,29 @@ from e2e.app_server.events import (
 from e2e.app_server.scenario import Timeline
 
 _PROMPT = "Find a way to reproduce the stale read."
+_TOOL = "vibe.consult_advisor"
 _DETAIL = "Advisor unavailable. The provider rate limited the request. Continuing with the task."
 _ANSWER = "Hold the writer before commit and observe the concurrent read."
 
 timeline: Timeline = [
     f"{_PROMPT}\r",
-    hook_run_started("pre_agent"),
-    hook_completed(
-        hook_name="Advisor", content=_DETAIL, status="warning", scope="pre_agent"
-    ),
-    hook_run_completed("pre_agent"),
-    user_msg(_PROMPT),
     turn_started(),
+    user_msg(_PROMPT),
+    _added(
+        _entry(
+            "effect",
+            title=_TOOL,
+            detail={"kind": "tool", "toolName": _TOOL, "display": {"summary": _TOOL}},
+            state={
+                "status": "failed",
+                "error": {"code": "tool_failed", "message": _DETAIL},
+                "display": {"success": False, "message": _DETAIL},
+            },
+        )
+    ),
     assistant_msg(_ANSWER),
     turn_completed(),
+    "\x0f",
 ]
 
-screen_contains = ("The provider rate limited the request.", _ANSWER)
+screen_contains = (f"Error: {_DETAIL}", _ANSWER)

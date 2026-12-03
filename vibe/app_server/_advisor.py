@@ -33,7 +33,6 @@ if TYPE_CHECKING:
 ADVISOR_MODEL_PATH = "/advisor_model"
 
 ADVISOR_NAME = "vibe-advisor"
-ADVISOR_HOOK_ID = "builtin:automatic_advisor"
 ADVISOR_TOOL_NAME = "consult_advisor"
 ADVISOR_TOOL_DESCRIPTION = (
     "Ask the configured advisor for a second opinion during this turn. Use it once "
@@ -49,14 +48,11 @@ _RECOVERY_OUTPUT_TOKENS = 1_536
 ADVISOR_GUIDANCE = """\
 ## Advisor
 
-Vibe checks substantive work prompts with the configured advisor. Treat that
-guidance as a model-generated suggestion and verify it against your own findings.
-
-After investigating, if important evidence conflicts, a problem keeps recurring,
-or you cannot justify a consequential choice, use `consult_advisor` when available
-before committing to an approach. Give the precise question and the new evidence.
-Use the answer to guide your own verification. Continue on your evidence if the
-advisor is unavailable.
+Start by investigating the task. If credible findings still conflict, the same
+check fails again after a fix, or a consequential decision remains uncertain,
+call `consult_advisor` when available before committing to an approach. Give the
+precise question and the evidence you gathered. Use the answer to guide your own
+verification. Continue on your evidence if the advisor is unavailable.
 
 For a longer consultation that needs follow-up messages, use
 `run_typescript` to call `tools.agents.spawn`:

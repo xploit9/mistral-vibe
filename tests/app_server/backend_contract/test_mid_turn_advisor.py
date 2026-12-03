@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 import json
 
@@ -7,6 +8,7 @@ import httpx
 import pytest
 import respx
 
+from vibe.app_server import _advisor
 from vibe.app_server.models import (
     CompletedEffectState,
     FailedEffectState,
@@ -62,7 +64,33 @@ async def _configure(
     assert not changed.rejected and not changed.failures
 
 
+async def test_configured_advisor_waits_for_the_main_model_to_request_it(
+    backend_contract_session: AppServerSession,
+    backend_contract_mistral_api: respx.Route,
+    backend_contract_mistral_response: Callable[..., httpx.Response],
+) -> None:
+    session = backend_contract_session
+    calls: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        calls.append(payload["model"])
+        if payload["model"] != _MODEL:
+            assert any(tool["function"]["name"] == _TOOL for tool in payload["tools"])
+        return backend_contract_mistral_response("Write a test for stale reads.")
+
+    backend_contract_mistral_api.mock(side_effect=respond)
+    await _configure(session, _MODEL)
+    assert calls == []
+    _ = [event async for event in session.act(_TASK)]
+    _ = [event async for event in session.act("Explain the expected assertion.")]
+
+    assert len(calls) == 2 and _MODEL not in calls
+
+
+@pytest.mark.parametrize("first_response", ["rate_limit", "output_limit"])
 async def test_consult_after_work_and_receive_advice_in_the_same_turn(
+    first_response: str,
     backend_contract_session: AppServerSession,
     backend_contract_mistral_api: respx.Route,
     backend_contract_mistral_response: Callable[..., httpx.Response],
@@ -70,6 +98,7 @@ async def test_consult_after_work_and_receive_advice_in_the_same_turn(
     session = backend_contract_session
     reply = backend_contract_mistral_response
     trace: list[str] = []
+    advisor_caps: list[int] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
         payload = json.loads(request.content)
@@ -77,19 +106,19 @@ async def test_consult_after_work_and_receive_advice_in_the_same_turn(
         text = json.dumps(messages)
         if payload["model"] == _MODEL:
             assert not payload.get("tools")
-            if _QUESTION in text:
-                assert _EVIDENCE in text and _TASK not in text
-                if "provider rate limit" not in trace:
-                    trace.append("provider rate limit")
+            assert _QUESTION in text and _EVIDENCE in text and _TASK not in text
+            advisor_caps.append(payload["max_tokens"])
+            if len(advisor_caps) == 1:
+                trace.append("first attempt failed")
+                if first_response == "rate_limit":
                     return httpx.Response(
                         429,
                         headers={"Retry-After": "1"},
                         json={"message": "Temporary limit"},
                     )
-                trace.append("consultation")
-                return reply(_ADVICE)
-            trace.append("opening review")
-            return reply("Check the cache invariant.")
+                return reply("", finish_reason="length")
+            trace.append("consultation")
+            return reply(_ADVICE)
         delivered = {m.get("tool_call_id") for m in messages if m["role"] == "tool"}
         if "repeat" in delivered:
             trace.append("repeat refused")
@@ -110,13 +139,14 @@ async def test_consult_after_work_and_receive_advice_in_the_same_turn(
     _ = [event async for event in session.act(_TASK)]
 
     assert trace == [
-        "opening review",
         "evidence gathered",
-        "provider rate limit",
+        "first attempt failed",
         "consultation",
         "advice delivered",
         "repeat refused",
     ]
+    assert len(advisor_caps) == 2
+    assert (advisor_caps[1] > advisor_caps[0]) == (first_response == "output_limit")
     inspect, review, repeat = [
         entry for entry in session.history if isinstance(entry, PublicEffectEntry)
     ]
@@ -125,9 +155,12 @@ async def test_consult_after_work_and_receive_advice_in_the_same_turn(
     assert isinstance(repeat.state, FailedEffectState)
 
 
-@pytest.mark.parametrize("mode", ["off", "denied", "unavailable"])
+@pytest.mark.parametrize(
+    "mode", ["off", "denied", "unavailable", "rate_limit", "timeout"]
+)
 async def test_mid_turn_advisor_respects_controls_and_fails_open(
     mode: str,
+    monkeypatch: pytest.MonkeyPatch,
     backend_contract_session: AppServerSession,
     backend_contract_mistral_api: respx.Route,
     backend_contract_mistral_response: Callable[..., httpx.Response],
@@ -136,17 +169,28 @@ async def test_mid_turn_advisor_respects_controls_and_fails_open(
     reply = backend_contract_mistral_response
     consultations = 0
     finished = False
+    cancelled = asyncio.Event()
+    if mode == "timeout":
+        monkeypatch.setattr(_advisor, "_DEADLINE_SECONDS", 0.5)
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    async def respond(request: httpx.Request) -> httpx.Response:
         nonlocal consultations, finished
         payload = json.loads(request.content)
         messages = payload["messages"]
         text = json.dumps(messages)
         if payload["model"] == _MODEL:
-            if _QUESTION in text:
-                consultations += 1
-                return httpx.Response(400, json={"message": "Mock advisor unavailable"})
-            return reply("Opening review.")
+            assert _QUESTION in text
+            consultations += 1
+            if mode == "timeout":
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    cancelled.set()
+            if mode == "rate_limit":
+                return httpx.Response(
+                    429, headers={"Retry-After": "60"}, json={"message": "Quota limit"}
+                )
+            return httpx.Response(400, json={"message": "Mock advisor unavailable"})
         if not any(m["role"] == "tool" for m in messages):
             if mode == "off":
                 assert all(
@@ -154,8 +198,13 @@ async def test_mid_turn_advisor_respects_controls_and_fails_open(
                 )
             return _call(reply, _TOOL, "review", _BRIEF)
         finished = True
-        if mode == "unavailable":
-            assert "Advisor unavailable" in text
+        if mode in {"unavailable", "rate_limit", "timeout"}:
+            reason = {
+                "unavailable": "HTTP 400",
+                "rate_limit": "rate limited",
+                "timeout": "deadline",
+            }[mode]
+            assert "Advisor unavailable" in text and reason in text
         return reply("Continued the task.")
 
     backend_contract_mistral_api.mock(side_effect=respond)
@@ -167,4 +216,6 @@ async def test_mid_turn_advisor_respects_controls_and_fails_open(
     _ = [event async for event in session.act(_TASK)]
 
     assert finished
-    assert consultations == (1 if mode == "unavailable" else 0)
+    assert consultations == (0 if mode in {"off", "denied"} else 1)
+    if mode == "timeout":
+        assert cancelled.is_set()

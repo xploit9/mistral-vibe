@@ -214,20 +214,16 @@ TOML.
 new sessions. Use `/advisor` to pick a saved or session-only choice, or
 `/advisor off` to disable it. The active model still runs the session.
 
-Vibe automatically requests a brief second opinion before the main model starts
-a work turn. It sends up to 6,000 characters of the turn's text to the advisor
-model's provider. Vibe skips startup and short acknowledgements. The advisor
-has no tools. The main agent receives any guidance in the same turn, and Vibe
-continues if the call fails or reaches its 18-second limit. Brief provider retries
-and recovery from an empty reply at the output limit share that deadline. When
-recovery fails, the advisor notice gives the reason.
+The main model starts work immediately. During a turn, it can call
+`consult_advisor` if evidence conflicts, a failure keeps recurring, or a
+consequential decision remains uncertain. It sends a focused question and a
+short summary of the evidence. The advisor has no tools, and its answer
+returns as a tool result in the same turn.
 
-During a turn, the main model can call `consult_advisor` when new evidence raises
-a difficult decision or a failure keeps recurring. It sends one focused question
-and a short summary of the evidence. The result returns to the same turn as a
-tool result. Vibe permits one such call per turn and continues if the advisor
-is unavailable. Tool filters and `[tools.consult_advisor]` permissions apply to
-this call.
+Vibe permits one such call per turn. Brief provider retries and recovery from
+an empty reply at the output limit share an 18-second deadline. A failure
+reports a reason and lets the main model continue. Tool filters and
+`[tools.consult_advisor]` permissions apply to this call.
 
 For longer consultations, the main agent can start a named advisor subagent.
 A finished named advisor stays idle for follow-up questions. Advice uses the
