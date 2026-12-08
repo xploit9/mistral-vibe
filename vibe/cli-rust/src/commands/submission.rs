@@ -55,11 +55,8 @@ pub fn flush_pending(
         };
         // A queued prompt may have started a turn before deferred commands replay.
         if let Some(hint) = command_hint(app, command) {
-            reject(
-                app,
-                value,
-                format!("Slash commands cannot be queued — {hint}"),
-            );
+            let message = busy_refusal(&value, hint);
+            reject(app, value, message);
             continue;
         }
         if dispatch::run_command(app, client, config_tx, command, &value) {
@@ -155,11 +152,7 @@ pub fn submit(
                 return false;
             }
             if let Some(hint) = command_hint(app, command) {
-                reject_input(
-                    app,
-                    &value,
-                    format!("Slash commands cannot be queued — {hint}"),
-                );
+                reject_input(app, &value, busy_refusal(&value, hint));
                 return false;
             }
             return dispatch::run_command(app, client, config_tx, command, &value);
@@ -249,6 +242,12 @@ fn record_loop_usage(app: &App, value: &str) {
 fn reject_input(app: &mut App, value: &str, message: String) {
     crate::ui::notice::show_sticky(app, Severity::Warning, &message);
     remember(app, value);
+}
+
+/// The refusal naming the command as typed (`parse` returns its canonical alias), so it matches the kept input.
+fn busy_refusal(value: &str, hint: &str) -> String {
+    let typed = value.split_whitespace().next().unwrap_or(value);
+    format!("{typed} cannot be queued — {hint}")
 }
 
 /// Why this slash command cannot run now.

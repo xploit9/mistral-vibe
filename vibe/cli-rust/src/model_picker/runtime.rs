@@ -15,7 +15,22 @@ pub fn apply_runtime(app: &mut App, response: &Value) {
     };
     let highlighted = app.model_picker.open.then(|| selected_alias(app)).flatten();
     app.model_picker.has_locked_models = config.models.iter().any(|m| m.requires.is_some());
-    let models: Vec<ModelOption> = config.models.into_iter().filter_map(model_option).collect();
+    let mut models: Vec<ModelOption> = config.models.into_iter().filter_map(model_option).collect();
+    // Two catalogue entries can share a display name; their aliases tell the rows apart.
+    let names: Vec<String> = models
+        .iter()
+        .map(|model| model.display_name.clone())
+        .collect();
+    for model in &mut models {
+        if names
+            .iter()
+            .filter(|name| **name == model.display_name)
+            .count()
+            > 1
+        {
+            model.display_name = format!("{} ({})", model.display_name, model.alias);
+        }
+    }
     let alias = config.default_model_alias;
     app.model_picker.default_display_name = models
         .iter()

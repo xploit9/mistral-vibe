@@ -480,3 +480,26 @@ async fn reopening_during_a_check_keeps_the_label_until_both_answer() {
     model_picker::apply_event(&mut app, model_picker::Event::Checked);
     assert_eq!(app.model_picker.checks_in_flight, 0);
 }
+
+#[test]
+fn models_sharing_a_display_name_show_their_aliases() {
+    let mut app = App::default();
+    let mut runtime = runtime();
+    runtime["runtime"]["config"]["models"] = json!([
+        {"alias": "glm-4.6", "displayName": "GLM 4.6"},
+        {"alias": "glm-4.6-fast", "displayName": "GLM 4.6"},
+        {"alias": "medium", "displayName": "Medium"}
+    ]);
+    model_picker::apply_runtime(&mut app, &runtime);
+
+    let names: Vec<&str> = app
+        .model_picker
+        .models
+        .iter()
+        .map(|model| model.display_name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        ["GLM 4.6 (glm-4.6)", "GLM 4.6 (glm-4.6-fast)", "Medium"]
+    );
+}

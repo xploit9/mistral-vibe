@@ -162,6 +162,7 @@ from vibe.app_server._advisor import (
     consult_mid_turn,
     validate_advisor_selection,
 )
+from vibe.app_server._advisor_nudge import ADVISOR_NUDGE_BINDING_ID, AdvisorSessions
 from vibe.app_server._agents_md_hooks import (
     AGENTS_MD_HOOK_BINDING_ID,
     access_roots_for,
@@ -1530,6 +1531,8 @@ class UnifiedSessionContext:
     session_start_contexts: SessionStartContexts = field(
         default_factory=SessionStartContexts
     )
+    # Process-wide: which open main sessions have an advisor, for the nudge hook.
+    advisor_sessions: AdvisorSessions = field(default_factory=dict)
     account_gateway: AccountGateway | None = None
     identity_gateway: IdentityGateway | None = None
     platform_credentials: PlatformCredentialProviderFactory | None = None
@@ -1803,6 +1806,7 @@ _COLD_INTEGRATIONS_WAIT_S = 2.5
 _COLD_LOAD_RECHECK_S = 0.1
 # The hook bindings Vibe adds itself; any other ``pre_agent`` one is the user's.
 _BUILTIN_HOOK_BINDINGS: Final = frozenset({
+    ADVISOR_NUDGE_BINDING_ID,
     AGENTS_MD_HOOK_BINDING_ID,
     SESSION_START_CONTEXT_BINDING_ID,
 })
@@ -10873,6 +10877,19 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             PROCESS_CATALOGUE_CACHE.unshown(derivation.profile_warnings)
         )
 
+    def _can_consult_advisor(self) -> bool:
+        """Whether the model is offered `consult_advisor` and may run it."""
+        offered = any(
+            tool.name == ADVISOR_TOOL_NAME
+            for group in self._running.core_config.capabilities.tool_groups
+            if group.name == VIBE_TOOL_GROUP
+            for tool in group.tools
+        )
+        verdict = self._context.permissions.resolve_provided_tool_name(
+            ADVISOR_TOOL_NAME
+        )
+        return offered and verdict.decision != "deny"
+
     def _pinned_host_hooks(self, hooks: Sequence[HostHook]) -> tuple[HostHook, ...]:
         """``hooks`` with each plugin hook set to the session's pinned copy.
 
@@ -10966,6 +10983,8 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
         if self._session_started:
             return
         self._session_started = True
+        # Read per call: `/advisor`, tool filters and permissions change during a session.
+        self._context.advisor_sessions[self.session_id] = self._can_consult_advisor
         hooks = self._pinned_host_hooks(self._context.session_hooks.session_start)
         if not hooks:
             return
@@ -11034,6 +11053,7 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             self._context.session_start_contexts.set(self.session_id, task)
 
     def _forget_session_start(self) -> asyncio.Task[str | None] | None:
+        self._context.advisor_sessions.pop(self.session_id, None)
         notices, self._session_start_notices = self._session_start_notices, None
         if notices is not None and not self._announced.is_set():
             # Waiting for an announcement that will never come.

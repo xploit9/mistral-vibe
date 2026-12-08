@@ -1246,12 +1246,19 @@ class HarnessProcess:
         # handler map, or it surfaces public hook-run notices. The
         # matching binding is merged into every session's compiled
         # hooks at context build (see merge_agents_md_hook).
+        from vibe.app_server._advisor_nudge import (
+            ADVISOR_NUDGE_BINDING_ID,
+            AdvisorSessions,
+            advisor_nudge_hook,
+        )
         from vibe.app_server._agents_md_hooks import agents_md_hook_handlers
 
         # The session_start context each session owes its next message, shared by
         # every session of this process: a Host-global builtin pre_agent hook
         # hands it over.
         self.session_start_contexts = SessionStartContexts()
+        # Which open main sessions have an advisor, for the Host-global nudge hook.
+        self.advisor_sessions: AdvisorSessions = {}
         try:
             builtin_hooks = agents_md_hook_handlers(self.harness_files)
             cast(Any, candidate).configure_hook_handlers(
@@ -1261,6 +1268,12 @@ class HarnessProcess:
                         **builtin_hooks.pre_agent_turn,
                         SESSION_START_CONTEXT_BINDING_ID: session_start_context_handler(
                             self.session_start_contexts
+                        ),
+                    },
+                    post_tool_call={
+                        **builtin_hooks.post_tool_call,
+                        ADVISOR_NUDGE_BINDING_ID: advisor_nudge_hook(
+                            self.advisor_sessions
                         ),
                     },
                 )
@@ -1704,6 +1717,7 @@ class HarnessProcess:
             sandbox_path,
             tool_catalog_for_config,
         )
+        from vibe.app_server._advisor_nudge import merge_advisor_nudge_hook
         from vibe.app_server._agents_md_hooks import (
             merge_agents_md_hook,
             register_access_roots,
@@ -2647,8 +2661,9 @@ class HarnessProcess:
         # Builtin hooks that the Core must bind for every unified session; the
         # lazy AGENTS.md injection restores the legacy read_file's discovery of
         # subdirectory docs (see _agents_md_hooks). The handler is registered
-        # Host-globally, so only the binding rides the session here.
-        hooks = merge_agents_md_hook(hooks)
+        # Host-globally, so only the binding rides the session here. The advisor
+        # nudge binds the same way and checks per call whether the session has one.
+        hooks = merge_advisor_nudge_hook(merge_agents_md_hook(hooks))
         scoped_post_agent_hooks, main_post_agent_hooks = _post_agent_hook_counts(
             hook_result, plugin_hooks
         )
@@ -2695,6 +2710,7 @@ class HarnessProcess:
             hook_type_counts=_hook_type_counts(hook_result, plugin_hooks),
             session_hooks=session_hooks,
             session_start_contexts=self.session_start_contexts,
+            advisor_sessions=self.advisor_sessions,
             mcp_catalog=mcp_catalog,
             mcp_authorization_provider=self.mcp_authentication,
             mcp_authentication=self.mcp_authentication,

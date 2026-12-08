@@ -53,7 +53,8 @@ async fn idle_commands_run_while_the_queue_is_paused() {
 
 #[tokio::test]
 async fn commands_that_drop_the_queue_wait_for_it() {
-    for command in ["/clear", "/compact", "/rewind", "/resume"] {
+    // `/clean` is an alias of `/clear`: the refusal names the command as typed.
+    for command in ["/clear", "/clean", "/compact", "/rewind", "/resume"] {
         let mut wired = paused_session();
 
         assert!(!wired.submit(command));
@@ -61,7 +62,7 @@ async fn commands_that_drop_the_queue_wait_for_it() {
         assert_eq!(wired.app.chat_input.full_text(), command);
         assert_eq!(
             notice_text(&wired.app),
-            Some("Slash commands cannot be queued — send the held prompts with Enter or remove them first."),
+            Some(format!("{command} cannot be queued — send the held prompts with Enter or remove them first.").as_str()),
             "{command}"
         );
         assert!(wired.sent_frames().await.is_empty(), "{command}");
@@ -92,7 +93,7 @@ async fn a_running_turn_still_holds_back_idle_commands() {
     assert_eq!(wired.app.chat_input.full_text(), "/retry");
     assert_eq!(
         notice_text(&wired.app),
-        Some("Slash commands cannot be queued — wait for the current job to finish.")
+        Some("/retry cannot be queued — wait for the current job to finish.")
     );
 }
 

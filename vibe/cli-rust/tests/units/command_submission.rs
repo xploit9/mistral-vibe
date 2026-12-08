@@ -192,7 +192,7 @@ async fn integration_changes_wait_for_a_running_turn() {
         assert_eq!(harness.app.chat_input.full_text(), command);
         assert_eq!(harness.app.chat_input.cursor, 1);
         assert!(notice_text(&harness.app)
-            .is_some_and(|text| text.starts_with("Slash commands cannot be queued")));
+            .is_some_and(|text| text.starts_with(&format!("{command} cannot be queued"))));
     }
 }
 
@@ -212,7 +212,7 @@ async fn settings_wait_for_a_running_job_while_read_only_commands_still_run() {
             assert_eq!(harness.app.chat_input.full_text(), command);
             assert!(!harness.app.theme_picker.open);
             assert!(notice_text(&harness.app)
-                .is_some_and(|text| text.starts_with("Slash commands cannot be queued")));
+                .is_some_and(|text| text.starts_with(&format!("{command} cannot be queued"))));
         }
         let mut harness = Wired::ready();
         start_job(&mut harness.app);

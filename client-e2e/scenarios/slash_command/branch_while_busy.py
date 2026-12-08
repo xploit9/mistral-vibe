@@ -40,4 +40,4 @@ screen_contains = (
     "Session forked",
     "vibe --resume 22222222-0000-4000-8000-000000000002",
 )
-screen_excludes = ("Slash commands cannot be queued", "Branched to a new session.")
+screen_excludes = ("cannot be queued", "Branched to a new session.")

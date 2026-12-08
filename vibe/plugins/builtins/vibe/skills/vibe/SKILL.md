@@ -1166,8 +1166,10 @@ When `advisor_model` selects an available model, start by gathering your own
 evidence. Call `consult_advisor` once during the turn if evidence conflicts,
 a failure keeps recurring, or a consequential choice remains uncertain. Send
 a focused question and the evidence that matters. The tool-free advice returns
-in the same turn and uses the shared session budget. An empty `advisor_model`
-disables it.
+in the same turn and uses the shared session budget. When a tool call fails
+again with the same input, Vibe appends one reminder to that result asking you
+to consult before another attempt; this happens once per turn at most, and only
+while you can call `consult_advisor`. An empty `advisor_model` disables it.
 
 The main agent can also start a named `vibe-advisor` for a longer consultation.
 The named advisor shares the session's subagent limits and usage budget.

@@ -12,7 +12,7 @@ handshake = {
 }
 client_args = CLIENT_ARGS
 request_methods = REQUEST_METHODS
-screen_contains = ("Slash commands cannot be queued", "/ cd alpha")
+screen_contains = ("/cd cannot be queued", "/ cd alpha")
 screen_excludes = ("Moved to",)
 
 timeline: Timeline = [

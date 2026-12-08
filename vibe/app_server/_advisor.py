@@ -252,7 +252,13 @@ async def consult_mid_turn(
     budget: SharedCompletionBudget | None,
 ) -> AdvisorConsultResult:
     alias = advisor_model_alias(config)
-    if not alias or credentials_for is None:
+    if not alias:
+        logger.warning(
+            "Advisor %r is off or not runnable in this session", config.advisor_model
+        )
+        raise AdvisorUnavailableError()
+    if credentials_for is None:
+        logger.warning("Advisor %s has no provider credentials in this session", alias)
         raise AdvisorUnavailableError()
     advice = await request_advice(
         config,

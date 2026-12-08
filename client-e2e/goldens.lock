@@ -1015,6 +1015,7 @@ mcp/mcp_wheel_scroll 2bb92584ac2d
 mcp/mcp_wrap_scroll ef5c9ebcbb67
 
 model/advisor_picker 5cba81855b4d
+model/advisor_while_busy c774d4977819
 model/model c5d405d66955
 
 model/model_border 694e55c4937d
@@ -1047,6 +1048,7 @@ model/model_click 41670c587c72
 
 model/model_default_unpins 8b70c02fbe58
 
+model/model_duplicate_names 2a93de8b9081
 model/model_enforced 5f0992069a8d
 
 model/model_enter_chain 4ef44793aac3
@@ -1907,7 +1909,7 @@ slash_command/slash_command_scroll 68d5d3a36db5
 
 slash_command/slash_command_wheel 7373fe142421
 
-slash_command/slash_command_while_busy d30b2eac081e
+slash_command/slash_command_while_busy 133877329697
 
 slash_command/status 540392a4a7cd
 

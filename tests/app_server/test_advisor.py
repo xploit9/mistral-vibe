@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 import pytest
 
 from vibe.app_server._advisor import (
+    AdvisorConsultArgs,
+    AdvisorUnavailableError,
     advisor_model_alias,
     advisor_profile,
+    consult_mid_turn,
     validate_advisor_selection,
 )
 from vibe.app_server._projection import project_config_view
@@ -49,3 +53,30 @@ def test_ineligible_advisor_declines_without_affecting_the_main_route(
     assert project_config_view(config).active_model.alias == _MAIN
     with pytest.raises(ValueError):
         validate_advisor_selection(config, config.advisor_model)
+
+
+@pytest.mark.asyncio
+async def test_an_unavailable_consultation_logs_why(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    args = AdvisorConsultArgs(question="Which test?", evidence="Two checks disagree.")
+    caplog.set_level(logging.WARNING, logger="vibe")
+
+    with pytest.raises(AdvisorUnavailableError):
+        await consult_mid_turn(
+            args,
+            config=VibeConfigSchema(active_model=_MAIN, advisor_model="unknown"),
+            credentials_for=lambda _: pytest.fail("no credentials needed"),
+            budget=None,
+        )
+    with pytest.raises(AdvisorUnavailableError):
+        await consult_mid_turn(
+            args,
+            config=VibeConfigSchema(active_model=_MAIN, advisor_model=_LARGE_4),
+            credentials_for=None,
+            budget=None,
+        )
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert "Advisor 'unknown' is off or not runnable in this session" in messages
+    assert f"Advisor {_LARGE_4} has no provider credentials in this session" in messages

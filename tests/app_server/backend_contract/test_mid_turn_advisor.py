@@ -28,11 +28,12 @@ _EVIDENCE = (
 )
 _ADVICE = "Assert the exact value after releasing the writer."
 _BRIEF = {"question": _QUESTION, "evidence": _EVIDENCE}
+_REMINDER = "This failed again with the same input"
 
 
 @pytest.fixture
 def backend_contract_session_options() -> SessionOptions:
-    return SessionOptions(enabled_tools=["todo", _TOOL])
+    return SessionOptions(enabled_tools=["todo", "read_file", "bash", _TOOL])
 
 
 def _call(
@@ -219,3 +220,79 @@ async def test_mid_turn_advisor_respects_controls_and_fails_open(
     assert consultations == (0 if mode in {"off", "denied"} else 1)
     if mode == "timeout":
         assert cancelled.is_set()
+
+
+def _fail_twice(
+    reply: Callable[..., httpx.Response],
+    tool: str,
+    arguments: dict[str, str],
+    reminded: list[bool],
+) -> Callable[[httpx.Request], httpx.Response]:
+    """A model that repeats one failing call per turn, noting where the reminder shows."""
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        messages = json.loads(request.content)["messages"]
+        turn = max(i for i, m in enumerate(messages) if m["role"] == "user")
+        results = [m for m in messages[turn + 1 :] if m["role"] == "tool"]
+        reminded.append(any(_REMINDER in json.dumps(m) for m in results))
+        if len(results) == 2:
+            return reply("Stopped retrying.")
+        return _call(reply, tool, f"{tool}-{len(reminded)}", arguments)
+
+    return respond
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [("read_file", {"path": "absent.txt"}), ("bash", {"command": "exit 3"})],
+)
+@pytest.mark.parametrize("setup", ["on", "off", "denied"])
+async def test_a_repeated_failure_reminds_the_main_model_to_consult(
+    setup: str,
+    tool: str,
+    arguments: dict[str, str],
+    backend_contract_session: AppServerSession,
+    backend_contract_mistral_api: respx.Route,
+    backend_contract_mistral_response: Callable[..., httpx.Response],
+) -> None:
+    session = backend_contract_session
+    reminded: list[bool] = []
+    backend_contract_mistral_api.mock(
+        side_effect=_fail_twice(
+            backend_contract_mistral_response, tool, arguments, reminded
+        )
+    )
+    await _configure(session, "" if setup == "off" else _MODEL, deny=setup == "denied")
+    allow_bash = ConfigWriteOpWire(
+        op="set", path="/tools/bash/permission", value="always"
+    )
+    changed = await session.resources.config.write([allow_bash], reason="bash setting")
+    assert not changed.rejected and not changed.failures
+    for _ in range(2):
+        _ = [event async for event in session.act(_TASK)]
+
+    # Each turn: only the request after its second identical failure carries the reminder.
+    assert reminded == [False, False, setup == "on"] * 2
+
+
+async def test_a_resumed_session_still_gets_the_reminder(
+    backend_contract_persistent_session: AppServerSession,
+    backend_contract_mistral_api: respx.Route,
+    backend_contract_mistral_response: Callable[..., httpx.Response],
+) -> None:
+    session = backend_contract_persistent_session
+    reminded: list[bool] = []
+    backend_contract_mistral_api.mock(
+        side_effect=_fail_twice(
+            backend_contract_mistral_response,
+            "read_file",
+            {"path": "absent.txt"},
+            reminded,
+        )
+    )
+    await _configure(session, _MODEL)
+    _ = [event async for event in session.act(_TASK)]
+    await session.resume(session.session_id)
+    _ = [event async for event in session.act(_TASK)]
+
+    assert reminded == [False, False, True] * 2

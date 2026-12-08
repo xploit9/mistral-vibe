@@ -218,11 +218,16 @@ The main model starts work immediately. During a turn, it can call
 `consult_advisor` if evidence conflicts, a failure keeps recurring, or a
 consequential decision remains uncertain. It sends a focused question and a
 short summary of the evidence. The advisor has no tools, and its answer
-returns as a tool result in the same turn.
+returns as a tool result in the same turn. If a tool call fails again with
+the same input in a turn, such as a command that exits non-zero twice, Vibe
+appends one reminder to call `consult_advisor` to that result. It adds at most
+one reminder per turn, and none after the advisor was consulted, in subagents,
+or when tool filters or a `never` permission keep the model from calling it.
 
 Vibe permits one such call per turn. Brief provider retries and recovery from
 an empty reply at the output limit share a 60-second deadline. A failure
-reports a reason and lets the main model continue. Tool filters and
+reports a reason and lets the main model continue, and the app server log
+records why the advisor could not run. Tool filters and
 `[tools.consult_advisor]` permissions apply to this call.
 
 For longer consultations, the main agent can start a named advisor subagent.
