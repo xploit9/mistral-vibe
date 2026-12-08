@@ -524,7 +524,9 @@ class VibeProvidedTools:
         storage_root: str | Path,
         *,
         max_todos: Callable[[], int],
-        consult_advisor: Callable[[AdvisorConsultArgs], Awaitable[AdvisorConsultResult]]
+        consult_advisor: Callable[
+            [str, AdvisorConsultArgs], Awaitable[AdvisorConsultResult]
+        ]
         | None = None,
         scheduled_loops: Callable[[str], Awaitable[UnifiedScheduledLoops]]
         | None = None,
@@ -671,7 +673,8 @@ class VibeProvidedTools:
         self,
         session_id: str,
         call: ToolCall,
-        consult: Callable[[AdvisorConsultArgs], Awaitable[AdvisorConsultResult]] | None,
+        consult: Callable[[str, AdvisorConsultArgs], Awaitable[AdvisorConsultResult]]
+        | None,
     ) -> AdvisorConsultResult:
         if consult is None:
             raise ValueError(ADVISOR_UNAVAILABLE)
@@ -679,7 +682,7 @@ class VibeProvidedTools:
         if self._advisor_turns.get(session_id) == call.turn_id:
             raise ValueError("The advisor was already consulted during this turn.")
         self._advisor_turns[session_id] = call.turn_id
-        return await consult(args)
+        return await consult(session_id, args)
 
     def forget_todos(self, session_id: str) -> None:
         # In place, because the session's executor closure holds this same list.

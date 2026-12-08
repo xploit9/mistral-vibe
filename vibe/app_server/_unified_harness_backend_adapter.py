@@ -5180,8 +5180,9 @@ class UnifiedHarnessBackendHostAdapter:  # noqa: PLR0904 - implements app-server
         """The tools the app server runs for a Session of ``context``."""
         vibe = context.vibe_tools.runner_factory(
             context.storage_root,
-            consult_advisor=lambda args: consult_mid_turn(
+            consult_advisor=lambda session_id, args: consult_mid_turn(
                 args,
+                session_id=session_id,
                 config=context.config_orchestrator.config,
                 credentials_for=context.provider_credentials,
                 budget=context.completion_budget.budget,

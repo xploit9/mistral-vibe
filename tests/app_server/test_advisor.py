@@ -65,6 +65,7 @@ async def test_an_unavailable_consultation_logs_why(
     with pytest.raises(AdvisorUnavailableError):
         await consult_mid_turn(
             args,
+            session_id="s",
             config=VibeConfigSchema(active_model=_MAIN, advisor_model="unknown"),
             credentials_for=lambda _: pytest.fail("no credentials needed"),
             budget=None,
@@ -72,6 +73,7 @@ async def test_an_unavailable_consultation_logs_why(
     with pytest.raises(AdvisorUnavailableError):
         await consult_mid_turn(
             args,
+            session_id="s",
             config=VibeConfigSchema(active_model=_MAIN, advisor_model=_LARGE_4),
             credentials_for=None,
             budget=None,

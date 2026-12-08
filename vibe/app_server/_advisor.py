@@ -18,6 +18,7 @@ from vibe.core.llm.completion import (
     complete_once,
     completion_pricing,
 )
+from vibe.core.telemetry.build_metadata import build_request_metadata
 from vibe.core.types import LLMMessage, Role
 from vibe.observability.logging import logger
 
@@ -159,6 +160,7 @@ async def request_advice(
     model: ModelConfig,
     brief: str,
     *,
+    session_id: str | None,
     credentials_for: Callable[[str], ProviderCredentialProvider],
     budget: SharedCompletionBudget | None,
 ) -> str:
@@ -186,7 +188,13 @@ async def request_advice(
                 model=model,
                 messages=messages,
                 thinking="off",
-                metadata={},
+                # Without Vibe's attribution Mistral bills the key's own API budget,
+                # not the Vibe plan, and answers 402 once that budget is spent.
+                metadata=build_request_metadata(
+                    launch_context=None,
+                    session_id=session_id,
+                    call_type="secondary_call",
+                ).model_dump(exclude_none=True),
                 transport=transport,
                 credentials=credentials_for(provider.name),
                 pricing=completion_pricing(model),
@@ -247,6 +255,7 @@ async def request_advice(
 async def consult_mid_turn(
     args: AdvisorConsultArgs,
     *,
+    session_id: str,
     config: VibeConfigSchema,
     credentials_for: Callable[[str], ProviderCredentialProvider] | None,
     budget: SharedCompletionBudget | None,
@@ -264,6 +273,7 @@ async def consult_mid_turn(
         config,
         config.models[alias],
         f"Question\n{args.question}\n\nEvidence\n{args.evidence}",
+        session_id=session_id,
         credentials_for=credentials_for,
         budget=budget,
     )

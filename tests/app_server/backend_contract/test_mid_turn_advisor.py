@@ -114,6 +114,9 @@ async def test_consult_after_work_and_receive_advice_in_the_same_turn(
         text = json.dumps(messages)
         if payload["model"] == _MODEL:
             assert not payload.get("tools")
+            # Billed to the Vibe plan, like the main model, not the key's API budget.
+            assert payload["metadata"]["call_source"] == "vibe_code"
+            assert payload["metadata"]["session_id"] == session.session_id
             assert _QUESTION in text and _EVIDENCE in text and _TASK not in text
             advisor_caps.append(payload["max_tokens"])
             if len(advisor_caps) == 1:
