@@ -65,6 +65,13 @@ def _ran(returncode: int) -> RustToolSuccessResult:
     )
 
 
+def _printed(stdout: str) -> RustToolSuccessResult:
+    return RustToolSuccessResult(
+        content=[RustTextContentBlock(text=stdout)],
+        structured_content={"stdout": stdout, "stderr": "", "returncode": 0},
+    )
+
+
 def _texts(result: RustToolSuccessResult | RustToolFailureResult) -> list[str]:
     return [
         block.text
@@ -175,6 +182,25 @@ async def test_no_reminder_without_an_advisor_or_after_consulting(
     off.advisor = True
     assert ADVISOR_NUDGE not in await off(_bash(_FAILING), _ran(2), turn_id="turn-9")
     assert ADVISOR_NUDGE in await off(_bash(_FAILING), _ran(2), turn_id="turn-9")
+
+
+@pytest.mark.asyncio
+async def test_a_status_the_command_echoes_counts(tmp_path: Path) -> None:
+    nudge = _Nudge(tmp_path)
+    echoed: JsonObject = {"command": 'pytest; echo "exit=$?"'}
+    counted: JsonObject = {"command": "wc -l tests.txt"}
+
+    passed = await nudge(_bash(echoed), _printed("1 passed\nexit=0"))
+    first = await nudge(_bash(echoed), _printed("1 failed\nexit=1"))
+    again = await nudge(_bash(echoed), _printed("1 failed\nexit=1"))
+    # Without `$?` in the command, a trailing number is just output.
+    numbers = [
+        await nudge(_bash(counted), _printed("12"), turn_id="turn-2") for _ in range(2)
+    ]
+
+    assert ADVISOR_NUDGE not in passed + first
+    assert again[-1] == ADVISOR_NUDGE
+    assert all(ADVISOR_NUDGE not in texts for texts in numbers)
 
 
 @pytest.mark.asyncio

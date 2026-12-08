@@ -3,18 +3,25 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 import json
+from pathlib import Path
 
 import httpx
 import pytest
 import respx
 
+from tests.app_server.backend_contract.conftest import connect_backend_contract_host
 from vibe.app_server import _advisor
+from vibe.app_server._process_services import ProcessServices
 from vibe.app_server.models import (
     CompletedEffectState,
     FailedEffectState,
     PublicEffectEntry,
 )
-from vibe.app_server.protocol import ConfigWriteOpWire, SessionOptions
+from vibe.app_server.protocol import (
+    ClientCapabilities,
+    ConfigWriteOpWire,
+    SessionOptions,
+)
 from vibe.app_server.session import AppServerSession
 
 pytestmark = [pytest.mark.both_paths, pytest.mark.asyncio]
@@ -296,3 +303,39 @@ async def test_a_resumed_session_still_gets_the_reminder(
     _ = [event async for event in session.act(_TASK)]
 
     assert reminded == [False, False, True] * 2
+
+
+async def test_a_status_the_command_only_prints_counts_as_a_failure(
+    tmp_path: Path,
+    process_services: ProcessServices,
+    backend_contract_mistral_api: respx.Route,
+    backend_contract_mistral_response: Callable[..., httpx.Response],
+) -> None:
+    # Approved up front: a compound command otherwise asks, and a denial is a failure too.
+    connection = await connect_backend_contract_host(
+        session_options=SessionOptions(
+            cwd=str(tmp_path),
+            workspace_roots=[str(tmp_path)],
+            enabled_tools=["bash", _TOOL],
+            auto_approve=True,
+        ),
+        capabilities=ClientCapabilities(),
+        process_services=process_services,
+    )
+    reminded: list[bool] = []
+    backend_contract_mistral_api.mock(
+        side_effect=_fail_twice(
+            backend_contract_mistral_response,
+            "bash",
+            {"command": '(exit 3); echo "exit=$?"'},
+            reminded,
+        )
+    )
+    try:
+        session = await connection.host.open_session()
+        await _configure(session, _MODEL)
+        _ = [event async for event in session.act(_TASK)]
+    finally:
+        await connection.host.close()
+
+    assert reminded == [False, False, True]
