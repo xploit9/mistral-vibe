@@ -26,6 +26,7 @@ from vibe.app_server._unified_tool_projection import (
 )
 from vibe.app_server.models import (
     ApprovalCallbackDetail,
+    CancelledEffectState,
     CompletedEffectState,
     EffectResultDisplay,
     FailedEffectState,
@@ -3262,6 +3263,60 @@ def test_goal_tool_calls_read_as_actions(name, arguments, verb, settled, message
     assert isinstance(projected.state, CompletedEffectState)
     assert projected.state.display.verb == settled
     assert projected.state.display.message == message
+
+
+def test_an_advisor_consultation_reads_as_seeking_wisdom():
+    """*Prepare*: A consult_advisor call running, completed, failed and interrupted.
+    *Do*: Project each.
+    *Assert*: It seeks wisdom, then names the advisor with the advice as its body; a failure keeps its reason;
+    an interrupted one says it stopped.
+    """
+    # Prepare
+    question = {"question": "Is the retry budget satisfiable?"}
+    advice = {"model": "zai-glm-5-3", "advice": "Declare it unsatisfiable."}
+    done = _effect(
+        "vibe.consult_advisor", question, result={"structured_content": advice}
+    )
+    failed = _effect("vibe.consult_advisor", question, error="Advisor unavailable.")
+    running = failed.model_copy(update={"state": RunningEffectState()})
+    cancelled = failed.model_copy(
+        update={"state": CancelledEffectState(reason="Interrupted by the user")}
+    )
+
+    # Do
+    projected = [
+        project_unified_history_entry(e) for e in (running, done, failed, cancelled)
+    ]
+
+    # Assert
+    states = []
+    for entry in projected:
+        assert isinstance(entry, PublicEffectEntry)
+        assert isinstance(entry.detail, GenericEffectDetail)
+        assert entry.detail.input == question
+        call = entry.detail.display
+        assert (call.verb, call.message, call.status_text) == (
+            "Seeking",
+            "wisdom",
+            "Seeking wisdom",
+        )
+        assert call.settled_message is None
+        states.append(entry.state)
+    assert states[0] == running.state
+    assert states[2] == failed.state
+    state = states[1]
+    assert isinstance(state, CompletedEffectState)
+    assert (state.display.verb, state.display.message) == (
+        "Sought",
+        "wisdom from zai-glm-5-3",
+    )
+    assert state.output == state.output_text == "Declare it unsatisfiable."
+    stopped = states[3]
+    assert isinstance(stopped, CancelledEffectState)
+    assert stopped.reason == "Interrupted by the user"
+    assert stopped.display == EffectResultDisplay(
+        success=False, message="Stopped seeking wisdom"
+    )
 
 
 def test_an_unknown_goal_status_stays_generic():

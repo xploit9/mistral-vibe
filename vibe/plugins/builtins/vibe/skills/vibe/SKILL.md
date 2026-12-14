@@ -1162,11 +1162,14 @@ with grep, file reading and skill loading. It starts this profile by passing
 parent's tool restrictions and the profile narrows them further.
 Pass the task in `message`. A named profile supplies the child's instructions.
 
-When `advisor_model` selects an available model, start by gathering your own
-evidence. Call `consult_advisor` once during the turn if evidence conflicts,
-a failure keeps recurring, or a consequential choice remains uncertain. Send
-a focused question and the evidence that matters. The tool-free advice returns
-in the same turn and uses the shared session budget. When a tool call fails
+When `advisor_model` selects an available model, call `consult_advisor` at
+the hard moments: after orienting yourself and before committing to an
+approach, when you are stuck, and before you declare a multi-step task done.
+The advisor reads this conversation, including your tool calls and results,
+so send only the question you need decided. Give the advice serious weight;
+if your evidence contradicts it, say so in one more consultation. You can
+consult up to three times per turn. The tool-free advice returns in the same
+turn and uses the shared session budget. When a tool call fails
 again with the same input, Vibe appends one reminder to that result asking you
 to consult before another attempt; this happens once per turn at most, and only
 while you can call `consult_advisor`. An empty `advisor_model` disables it.

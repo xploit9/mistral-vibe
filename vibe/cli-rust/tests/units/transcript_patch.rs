@@ -241,6 +241,8 @@ fn groups_with_tools_covers_groupable_entries() {
                                                     "detail": {"kind": "subagent"}}));
     let question = HistoryEntry::from_value(&json!({"type": "effect",
                                                     "detail": {"kind": "user_question"}}));
+    let advisor = HistoryEntry::from_value(&json!({"type": "effect",
+                                                   "detail": {"kind": "tool", "toolName": "vibe.consult_advisor"}}));
     let message = HistoryEntry::from_value(&json!({"type": "message"}));
     assert!(groups_with_tools(&reasoning));
     assert!(groups_with_tools(&hook));
@@ -249,6 +251,7 @@ fn groups_with_tools_covers_groupable_entries() {
     assert!(groups_with_tools(&subagent));
     assert!(!groups_with_tools(&shell));
     assert!(!groups_with_tools(&question));
+    assert!(!groups_with_tools(&advisor));
     assert!(!groups_with_tools(&message));
 }
 

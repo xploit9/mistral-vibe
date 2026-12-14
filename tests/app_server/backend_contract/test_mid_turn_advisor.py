@@ -12,11 +12,7 @@ import respx
 from tests.app_server.backend_contract.conftest import connect_backend_contract_host
 from vibe.app_server import _advisor
 from vibe.app_server._process_services import ProcessServices
-from vibe.app_server.models import (
-    CompletedEffectState,
-    FailedEffectState,
-    PublicEffectEntry,
-)
+from vibe.app_server.models import CompletedEffectState, PublicEffectEntry
 from vibe.app_server.protocol import (
     ClientCapabilities,
     ConfigWriteOpWire,
@@ -117,7 +113,9 @@ async def test_consult_after_work_and_receive_advice_in_the_same_turn(
             # Billed to the Vibe plan, like the main model, not the key's API budget.
             assert payload["metadata"]["call_source"] == "vibe_code"
             assert payload["metadata"]["session_id"] == session.session_id
-            assert _QUESTION in text and _EVIDENCE in text and _TASK not in text
+            # It reads the conversation: the task and this turn's earlier tool call.
+            assert _QUESTION in text and _EVIDENCE in text and _TASK in text
+            assert '[tool vibe.todo] {\\"action\\": \\"read\\"' in text, text
             advisor_caps.append(payload["max_tokens"])
             if len(advisor_caps) == 1:
                 trace.append("first attempt failed")
@@ -131,14 +129,10 @@ async def test_consult_after_work_and_receive_advice_in_the_same_turn(
             trace.append("consultation")
             return reply(_ADVICE)
         delivered = {m.get("tool_call_id") for m in messages if m["role"] == "tool"}
-        if "repeat" in delivered:
-            trace.append("repeat refused")
-            assert "already consulted" in text
-            return reply("Done.")
         if "review" in delivered:
             trace.append("advice delivered")
             assert _ADVICE in text and _MODEL in text
-            return _call(reply, _TOOL, "repeat", _BRIEF)
+            return reply("Done.")
         if "inspect" in delivered:
             trace.append("evidence gathered")
             assert any(t["function"]["name"] == _TOOL for t in payload["tools"])
@@ -154,16 +148,18 @@ async def test_consult_after_work_and_receive_advice_in_the_same_turn(
         "first attempt failed",
         "consultation",
         "advice delivered",
-        "repeat refused",
     ]
     assert len(advisor_caps) == 2
     assert (advisor_caps[1] > advisor_caps[0]) == (first_response == "output_limit")
-    inspect, review, repeat = [
+    inspect, review = [
         entry for entry in session.history if isinstance(entry, PublicEffectEntry)
     ]
-    assert inspect.turn_id == review.turn_id == repeat.turn_id
+    assert inspect.turn_id == review.turn_id
     assert isinstance(review.state, CompletedEffectState)
-    assert isinstance(repeat.state, FailedEffectState)
+    # Clients show the consultation as such, with the advice as its body.
+    assert review.detail.display.status_text == "Seeking wisdom"
+    assert review.state.display.text == f"Sought wisdom from {_MODEL}"
+    assert review.state.output_text == _ADVICE
 
 
 @pytest.mark.parametrize(

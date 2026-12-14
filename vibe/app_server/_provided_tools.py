@@ -33,6 +33,7 @@ from vibe.app_server._advisor import (
     ADVISOR_TOOL_DESCRIPTION,
     ADVISOR_TOOL_NAME,
     ADVISOR_UNAVAILABLE,
+    CONSULTS_PER_TURN,
     AdvisorConsultArgs,
     AdvisorConsultResult,
 )
@@ -517,7 +518,8 @@ class VibeProvidedTools:
         # in-place rewind keeps the session alive, and a list that outlived the
         # truncated history would let `todo read` return the discarded entries.
         self._todos: dict[str, list[TodoItem]] = {}
-        self._advisor_turns: dict[str, str] = {}
+        # Per session: the turn of the latest consultation and how many it made.
+        self._advisor_turns: dict[str, tuple[str, int]] = {}
 
     def runner_factory(  # noqa: PLR0913 - one optional hook per tool family, all keyword-only
         self,
@@ -679,9 +681,14 @@ class VibeProvidedTools:
         if consult is None:
             raise ValueError(ADVISOR_UNAVAILABLE)
         args = AdvisorConsultArgs.model_validate(call.arguments)
-        if self._advisor_turns.get(session_id) == call.turn_id:
-            raise ValueError("The advisor was already consulted during this turn.")
-        self._advisor_turns[session_id] = call.turn_id
+        turn, count = self._advisor_turns.get(session_id, (call.turn_id, 0))
+        count = count + 1 if turn == call.turn_id else 1
+        if count > CONSULTS_PER_TURN:
+            raise ValueError(
+                f"The advisor was already consulted {CONSULTS_PER_TURN} times "
+                "during this turn."
+            )
+        self._advisor_turns[session_id] = (call.turn_id, count)
         return await consult(session_id, args)
 
     def forget_todos(self, session_id: str) -> None:

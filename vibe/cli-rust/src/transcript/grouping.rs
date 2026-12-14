@@ -112,10 +112,16 @@ pub fn groups_with_tools(entry: &HistoryEntry) -> bool {
             };
             detail.tool_name.as_deref() != Some("shell")
                 && !effect.is_question()
+                && !effect.is_advisor()
                 && !(effect.is_subagent() && !effect.warnings().is_empty())
         }
         _ => false,
     }
+}
+
+/// A `consult_advisor` call, which stands apart from tool groups and `Worked for` steps.
+pub fn is_advisor(entry: &HistoryEntry) -> bool {
+    matches!(entry, HistoryEntry::Effect(effect) if effect.is_advisor())
 }
 
 /// An `ask_user_question` call, which shows open by default.

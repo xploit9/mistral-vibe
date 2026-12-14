@@ -38,6 +38,12 @@ from mistralai_vibe_local_harness.vibe._smart_approve import (
 )
 from tests.conftest import build_test_vibe_config
 from tests.stubs.fake_config_orchestrator import FakeConfigOrchestrator
+from vibe.app_server._advisor import (
+    ADVISOR_TOOL_NAME,
+    CONSULTS_PER_TURN,
+    AdvisorConsultArgs,
+    AdvisorConsultResult,
+)
 from vibe.app_server._cron import CRON_TOOL_NAME, CronArgs
 from vibe.app_server._provided_tool_executor import provided_tool_executor_factory
 from vibe.app_server._provided_tools import (
@@ -61,6 +67,7 @@ from vibe.app_server._session_spawn import (
     SessionSpawnOrigin,
     SpawnModel,
 )
+from vibe.app_server._tool_calls import ToolCall
 from vibe.app_server._unified_permissions import UnifiedPermissionResolver
 from vibe.app_server._unified_scheduled_loops import (
     ScheduledLoopStoreError,
@@ -1695,3 +1702,25 @@ async def test_smart_approve_classifies_starting_and_messaging_sessions(
         prompted,
         [tool_name],
     )
+
+
+@pytest.mark.asyncio
+async def test_the_advisor_answers_a_few_consultations_per_turn() -> None:
+    tools = VibeProvidedTools()
+
+    async def consult(_: str, __: AdvisorConsultArgs) -> AdvisorConsultResult:
+        return AdvisorConsultResult(model="m", advice="a")
+
+    def call(turn_id: str) -> ToolCall:
+        return ToolCall(
+            invocation_id="i", tool_call_id="c", turn_id=turn_id,
+            group=VIBE_TOOL_GROUP, tool=ADVISOR_TOOL_NAME, arguments={},
+        )  # fmt: skip
+
+    for _ in range(CONSULTS_PER_TURN):
+        assert (await tools._consult_once("s", call("t1"), consult)).advice == "a"
+    with pytest.raises(ValueError, match="already consulted"):
+        await tools._consult_once("s", call("t1"), consult)
+    # A new turn, or another session, starts its own count.
+    assert (await tools._consult_once("s", call("t2"), consult)).advice == "a"
+    assert (await tools._consult_once("other", call("t1"), consult)).advice == "a"
