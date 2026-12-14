@@ -3210,8 +3210,11 @@ class DurableSessionRuntime:  # noqa: PLR0904 - implements the Runtime port surf
                 self._store.fail_command, orphan.client_command_id, orphan.reason
             )
             add_recovery_failure(failure_code="StrandedReservation", phase="replay")
-            logger.warning(
-                "Unified session abandoned a reservation nothing will re-send",
+            # Expected recovery after a host restart; the file log drops `extra`.
+            logger.info(
+                "Unified session %s abandoned reservation %s nothing will re-send",
+                self._store.session_id,
+                orphan.client_command_id,
                 extra={
                     "harness_backend": "unified",
                     "session_id": self._store.session_id,
@@ -5223,7 +5226,12 @@ class DurableSessionRuntime:  # noqa: PLR0904 - implements the Runtime port surf
             return
         self._logged_terminal_processes.add(process.process_id)
         if process.status == "orphaned":
-            process_logger.warning("background_process.orphaned")
+            # Expected after a host restart; the file log drops `extra`, so the IDs go in the text.
+            process_logger.info(
+                "background_process.orphaned session=%s process=%s",
+                self._store.session_id,
+                process.process_id,
+            )
         else:
             process_logger.info("background_process.terminal")
 
