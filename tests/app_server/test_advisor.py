@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import logging
+import re
 from typing import Any, Literal
 
 import pytest
@@ -26,6 +28,7 @@ from vibe.app_server.models import (
     RunningEffectState,
     TextContentBlock,
 )
+from vibe.config_values import DEFAULT_LOG_LEVEL
 from vibe.core.config import VibeConfigSchema
 from vibe.utils.tool_presentation import EffectCallDisplay, EffectResultDisplay
 
@@ -68,6 +71,15 @@ def test_ineligible_advisor_declines_without_affecting_the_main_route(
         validate_advisor_selection(config, config.advisor_model)
 
 
+def _consultation_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
+    lines = [
+        r for r in caplog.records if r.getMessage().startswith("Advisor consultation:")
+    ]
+    # The file handler's default level: a line below it never reaches vibe.log.
+    assert all(r.levelno >= logging.getLevelName(DEFAULT_LOG_LEVEL) for r in lines)
+    return [re.sub(r"seconds=[\d.]+", "seconds=S", r.getMessage()) for r in lines]
+
+
 @pytest.mark.asyncio
 async def test_an_unavailable_consultation_logs_why(
     caplog: pytest.LogCaptureFixture,
@@ -94,9 +106,12 @@ async def test_an_unavailable_consultation_logs_why(
             budget=None,
         )
 
-    messages = [record.getMessage() for record in caplog.records]
-    assert "Advisor 'unknown' is off or not runnable in this session" in messages
-    assert f"Advisor {_LARGE_4} has no provider credentials in this session" in messages
+    assert _consultation_lines(caplog) == [
+        "Advisor consultation: unavailable ('unknown' is off or not runnable in this "
+        "session); model=- attempts=0 finish=- seconds=S session=s",
+        "Advisor consultation: unavailable (no provider credentials in this session); "
+        f"model={_LARGE_4} attempts=0 finish=- seconds=S session=s",
+    ]
 
 
 def _message(role: Literal["user", "assistant"], text: str) -> PublicMessageEntry:
@@ -251,3 +266,75 @@ async def test_a_review_returns_partial_advice_or_says_why_it_has_none(
 def test_a_long_question_is_clipped_not_refused() -> None:
     args = AdvisorConsultArgs(question="q" * 9_000, evidence="e" * 9_000)
     assert len(_advisor._clip(args.question, _advisor._NOTE_CHARS)) < 8_100
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("replies", "line"),
+    [
+        (
+            [("Let me check.", "tool_call"), ("Use a lock.", "stop")],
+            "advice; model=M attempts=2 finish=tool_call,stop",
+        ),
+        (
+            [402],
+            "unavailable (UtilityCompletionError, HTTP 402); model=M attempts=1 finish=error",
+        ),
+        (
+            [("Let me check.", "tool_call"), "hang"],
+            "unavailable (deadline); model=M attempts=2 finish=tool_call,error",
+        ),
+        (
+            [("", "length"), ("", "stop")],
+            "unavailable (no advice, output_tokens=8192); model=M attempts=2 finish=length,stop",
+        ),
+    ],
+)
+async def test_each_consultation_logs_one_line_with_its_attempts(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    replies: list[Any],
+    line: str,
+) -> None:
+    """*Prepare*: A provider answering with ``replies``; "hang" never answers.
+    *Do*: Consult the advisor once.
+    *Assert*: One line, at a level vibe.log keeps by default, gives the outcome,
+        each attempt's finish reason and the session, and no question or advice text.
+    """
+    from mistralai_vibe_local_harness.vibe import UtilityCompletionError
+
+    # Prepare
+    async def complete(**_: object) -> Any:
+        step = replies.pop(0)
+        if step == 402:
+            raise UtilityCompletionError(
+                "refused", status=402, rejection=None, explanation="budget exhausted"
+            )
+        if step == "hang":
+            await asyncio.sleep(10)
+        return _reply(*step)
+
+    monkeypatch.setattr(_advisor, "complete_once", complete)
+    monkeypatch.setattr(_advisor, "_DEADLINE_SECONDS", 0.2)
+    caplog.set_level(logging.WARNING, logger="vibe")
+    config = VibeConfigSchema(active_model=_MAIN, advisor_model=_LARGE_4)
+
+    # Do
+    try:
+        await consult_mid_turn(
+            AdvisorConsultArgs(question="SECRET-QUESTION", evidence="SECRET-NOTES"),
+            session_id="s-9",
+            history=None,
+            config=config,
+            credentials_for=lambda _: None,  # type: ignore[arg-type, return-value]
+            budget=None,
+        )
+    except AdvisorUnavailableError:
+        pass
+
+    # Assert
+    assert _consultation_lines(caplog) == [
+        f"Advisor consultation: {line.replace('model=M', f'model={_LARGE_4}')}"
+        " seconds=S session=s-9"
+    ]
+    assert "SECRET" not in caplog.text and "Use a lock." not in caplog.text

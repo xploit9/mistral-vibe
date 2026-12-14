@@ -8,7 +8,8 @@ from functools import partial
 from http import HTTPStatus
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING
+import time
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict
 
@@ -41,6 +42,7 @@ if TYPE_CHECKING:
         ProviderCredentialProvider,
         SharedCompletionBudget,
         UtilityCompletionError,
+        UtilityReply,
     )
     from vibe.core.config import ModelConfig, VibeConfigSchema
 
@@ -160,12 +162,14 @@ class AdvisorConsultResult(BaseModel):
 
 
 class AdvisorUnavailableError(ValueError):
-    def __init__(self, detail: str = "") -> None:
+    def __init__(self, detail: str = "", *, reason: str = "") -> None:
         super().__init__(
             f"Advisor unavailable. {detail} Continuing with the task."
             if detail
             else ADVISOR_UNAVAILABLE
         )
+        # For the log: what went wrong, without the provider's own words.
+        self.reason = reason
 
 
 _ADVISOR_INSTRUCTIONS = """\
@@ -222,8 +226,14 @@ async def request_advice(
     session_id: str | None,
     credentials_for: Callable[[str], ProviderCredentialProvider],
     budget: SharedCompletionBudget | None,
+    attempts: list[str] | None = None,
 ) -> str:
+    """The advice on ``brief``. ``attempts`` gets each provider call's finish
+    reason, or "error" for a call that did not answer.
+    """
     from mistralai_vibe_local_harness.vibe import UtilityCompletionError
+
+    attempts = [] if attempts is None else attempts
 
     messages = [
         LLMMessage(role=Role.system, content=_REVIEW_INSTRUCTIONS),
@@ -246,7 +256,7 @@ async def request_advice(
                 transport,
                 retry_budget_s=min(transport.retry_budget_s, _RETRY_START_SECONDS),
             )
-            finish_review = partial(
+            send = partial(
                 complete_once,
                 provider=provider,
                 model=model,
@@ -264,6 +274,13 @@ async def request_advice(
                 pricing=completion_pricing(model),
                 budget=budget,
             )
+
+            async def finish_review(**request: Any) -> UtilityReply:
+                attempts.append("error")
+                reply = await send(**request)
+                attempts[-1] = reply.finish_reason
+                return reply
+
             reply = await finish_review(messages=messages, thinking=thinking)
             if reply.finish_reason == "tool_call":
                 # Whatever text came with the call only announces it.
@@ -284,30 +301,23 @@ async def request_advice(
                     messages=messages, thinking=model.thinking_levels[0]
                 )
     except TimeoutError as exc:
-        logger.warning("Advisor %s reached the response deadline", model.alias)
         raise AdvisorUnavailableError(
-            f"The advisor reached its {_DEADLINE_SECONDS}-second deadline without answering."
+            f"The advisor reached its {_DEADLINE_SECONDS}-second deadline without answering.",
+            reason="deadline",
         ) from exc
     except UtilityCompletionError as exc:
-        logger.warning(
-            "Advisor %s failed (%s, HTTP %s)",
-            model.alias,
-            type(exc.__cause__ or exc).__name__,
-            exc.status,
-        )
-        raise AdvisorUnavailableError(_provider_failure(exc)) from exc
+        raise AdvisorUnavailableError(
+            _provider_failure(exc),
+            reason=f"{type(exc.__cause__ or exc).__name__}, HTTP {exc.status}",
+        ) from exc
     except Exception as exc:
-        logger.warning("Advisor could not review the brief (%s)", type(exc).__name__)
-        raise AdvisorUnavailableError() from exc
+        raise AdvisorUnavailableError(
+            reason=f"could not review the brief: {type(exc).__name__}"
+        ) from exc
     advice = reply.text.strip()
     if advice and reply.finish_reason != "tool_call":
         return advice + _CUT_OFF if reply.finish_reason == "length" else advice
-    logger.warning(
-        "Advisor %s returned no advice (finish=%s, output_tokens=%s)",
-        model.alias,
-        reply.finish_reason,
-        reply.usage.output_tokens,
-    )
+    reason = f"no advice, output_tokens={reply.usage.output_tokens}"
     if reply.finish_reason == "length":
         detail = (
             "The model spent its whole output budget reasoning and wrote no advice."
@@ -316,7 +326,7 @@ async def request_advice(
         detail = "The model tried to call a tool instead of answering; it has none."
     else:
         detail = "The model returned no advice."
-    raise AdvisorUnavailableError(detail)
+    raise AdvisorUnavailableError(detail, reason=reason)
 
 
 def _provider_failure(exc: UtilityCompletionError) -> str:
@@ -416,33 +426,56 @@ async def consult_mid_turn(
     budget: SharedCompletionBudget | None,
 ) -> AdvisorConsultResult:
     alias = advisor_model_alias(config)
-    if not alias:
-        logger.warning(
-            "Advisor %r is off or not runnable in this session", config.advisor_model
-        )
-        raise AdvisorUnavailableError()
-    if credentials_for is None:
-        logger.warning("Advisor %s has no provider credentials in this session", alias)
-        raise AdvisorUnavailableError()
-    transcript = ""
-    if history is not None:
-        try:
-            transcript = render_transcript(await history())
-        except Exception as exc:
-            logger.warning(
-                "Advisor could not read the session history (%s)", type(exc).__name__
+    started = time.monotonic()
+    attempts: list[str] = []
+    outcome = "advice"
+    try:
+        if not alias:
+            raise AdvisorUnavailableError(
+                reason=f"{config.advisor_model!r} is off or not runnable in this session"
             )
-    sections = (
-        ("Conversation so far", transcript),
-        ("Question", _clip(args.question, _NOTE_CHARS) or _NO_QUESTION),
-        ("Notes from the agent", _clip(args.evidence, _NOTE_CHARS)),
-    )
-    advice = await request_advice(
-        config,
-        config.models[alias],
-        "\n\n".join(f"{title}\n{body}" for title, body in sections if body),
-        session_id=session_id,
-        credentials_for=credentials_for,
-        budget=budget,
-    )
+        if credentials_for is None:
+            raise AdvisorUnavailableError(
+                reason="no provider credentials in this session"
+            )
+        transcript = ""
+        if history is not None:
+            try:
+                transcript = render_transcript(await history())
+            except Exception as exc:
+                logger.warning(
+                    "Advisor could not read the session history (%s)",
+                    type(exc).__name__,
+                )
+        sections = (
+            ("Conversation so far", transcript),
+            ("Question", _clip(args.question, _NOTE_CHARS) or _NO_QUESTION),
+            ("Notes from the agent", _clip(args.evidence, _NOTE_CHARS)),
+        )
+        advice = await request_advice(
+            config,
+            config.models[alias],
+            "\n\n".join(f"{title}\n{body}" for title, body in sections if body),
+            session_id=session_id,
+            credentials_for=credentials_for,
+            budget=budget,
+            attempts=attempts,
+        )
+    except AdvisorUnavailableError as exc:
+        outcome = f"unavailable ({exc.reason})" if exc.reason else "unavailable"
+        raise
+    except BaseException as exc:
+        outcome = f"stopped ({type(exc).__name__})"
+        raise
+    finally:
+        # One line per consultation, at WARNING so the default file log counts them.
+        logger.warning(
+            "Advisor consultation: %s; model=%s attempts=%d finish=%s seconds=%.1f session=%s",
+            outcome,
+            alias or "-",
+            len(attempts),
+            ",".join(attempts) or "-",
+            time.monotonic() - started,
+            session_id,
+        )
     return AdvisorConsultResult(model=alias, advice=advice)
