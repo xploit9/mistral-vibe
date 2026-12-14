@@ -7,6 +7,7 @@ import contextvars
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import random
 import select
 import sys
 
@@ -14,7 +15,10 @@ from mistralai_vibe_local_harness.vibe._storage import sweep_session_leases
 from vibe.observability.logging import logger
 
 # Polled, not watched: lease probes touch lease files and would wake every watcher.
-_LEASE_POLL_S = 2.0
+# Every app server polls under one registry lock that session opens also take:
+# the jitter keeps many servers from polling in step.
+_LEASE_POLL_S = 5.0
+_LEASE_POLL_JITTER = 0.2
 _busy_reported = False
 
 
@@ -132,11 +136,17 @@ async def watch_session_leases(
         exits.follow(held)
         yield dict(held)
         while True:
+            pause = _LEASE_POLL_S * random.uniform(
+                1 - _LEASE_POLL_JITTER, 1 + _LEASE_POLL_JITTER
+            )
             with suppress(TimeoutError):
-                await asyncio.wait_for(wake.wait(), _LEASE_POLL_S)
+                await asyncio.wait_for(wake.wait(), pause)
             wake.clear()
             try:
-                current = await asyncio.to_thread(_read_held_leases, storage_root)
+                # A busy registry skips this round rather than queue behind it.
+                current = await asyncio.to_thread(
+                    _read_held_leases, storage_root, wait=False
+                )
             except BlockingIOError:
                 _report_busy()
                 continue
@@ -156,19 +166,23 @@ async def watch_session_leases(
 
 
 def _report_busy() -> None:
-    # Another process held the lease registry's lock past the wait (on Windows
-    # msvcrt gives up after 10 s), which many open sessions make routine: the
-    # next poll tries again.
+    # Another process held the lease registry's lock: a poll skips the round, and
+    # the first read gave up waiting (on Windows msvcrt does after 10 s). Many
+    # open sessions make this routine; the next poll tries again.
     global _busy_reported
     if not _busy_reported:
         _busy_reported = True
         logger.info("Session lease registry busy; polls retry quietly")
 
 
-def _read_held_leases(storage_root: Path) -> dict[str, LeaseHolder]:
+def _read_held_leases(
+    storage_root: Path, *, wait: bool = True
+) -> dict[str, LeaseHolder]:
     return {
         session_id: LeaseHolder(process_id)
-        for session_id, process_id in sweep_session_leases(storage_root).items()
+        for session_id, process_id in sweep_session_leases(
+            storage_root, wait=wait
+        ).items()
     }
 
 

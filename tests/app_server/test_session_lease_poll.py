@@ -205,7 +205,7 @@ async def test_keeps_watching_after_a_failed_poll(
     warnings: list[str] = []
     infos: list[str] = []
 
-    def failing(root: Path) -> dict[str, int | None]:
+    def failing(root: Path, **_: bool) -> dict[str, int | None]:
         nonlocal sweeps
         sweeps += 1
         if sweeps in {2, 3}:
@@ -247,6 +247,85 @@ async def test_keeps_watching_after_a_failed_poll(
     assert infos == ["Session lease registry busy; polls retry quietly"]
 
 
+HOLD_REGISTRY = """
+import sys
+from pathlib import Path
+from mistralai_vibe_local_harness.vibe._storage import _lease_directory_lock
+
+with _lease_directory_lock(Path(sys.argv[1])):
+    print("held", flush=True)
+    sys.stdin.read()
+"""
+
+
+@pytest.mark.asyncio
+async def test_a_sweep_that_must_not_wait_fails_at_once_on_a_busy_registry(
+    tmp_path: Path,
+) -> None:
+    """*Prepare*: Another process holds the lease registry's lock.
+    *Do*: Sweep without waiting, then with the default wait.
+    *Assert*: The first fails at once as busy; the second waits it out and reads the leases.
+    """
+    # Prepare
+    (tmp_path / "active").mkdir()
+    holder = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        HOLD_REGISTRY,
+        str(tmp_path / "active"),
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+    )
+    assert holder.stdout is not None and holder.stdin is not None
+    assert (await holder.stdout.readline()).strip() == b"held"
+
+    # Do
+    started = asyncio.get_running_loop().time()
+    with pytest.raises(BlockingIOError):
+        _storage.sweep_session_leases(tmp_path, wait=False)
+    elapsed = asyncio.get_running_loop().time() - started
+    waiting = asyncio.create_task(
+        asyncio.to_thread(_storage.sweep_session_leases, tmp_path)
+    )
+    await asyncio.sleep(0.3)
+    holder.stdin.close()
+    await holder.wait()
+
+    # Assert
+    assert elapsed < 0.5
+    assert await asyncio.wait_for(waiting, 15) == {}
+
+
+@pytest.mark.asyncio
+async def test_only_the_first_read_waits_for_a_busy_registry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """*Prepare*: A sweep that records whether it was asked to wait, and whose
+        holder changes each time so every poll reports.
+    *Do*: Read the first snapshot and three polls.
+    *Assert*: The first read waits; no poll does.
+    """
+    # Prepare
+    waits: list[bool] = []
+
+    def sweep(_root: Path, *, wait: bool = True) -> dict[str, int | None]:
+        waits.append(wait)
+        return {SESSION_ID: len(waits)}
+
+    monkeypatch.setattr(_session_lease_poll, "sweep_session_leases", sweep)
+    updates = watch_session_leases(tmp_path)
+
+    # Do
+    try:
+        for _ in range(4):
+            await asyncio.wait_for(anext(updates), 5)
+    finally:
+        await updates.aclose()
+
+    # Assert
+    assert waits == [True, False, False, False]
+
+
 @pytest.mark.asyncio
 async def test_starts_empty_when_the_first_poll_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -254,7 +333,7 @@ async def test_starts_empty_when_the_first_poll_fails(
     sweep = _session_lease_poll.sweep_session_leases
     sweeps = 0
 
-    def failing_first(root: Path) -> dict[str, int | None]:
+    def failing_first(root: Path, **_: bool) -> dict[str, int | None]:
         nonlocal sweeps
         sweeps += 1
         if sweeps == 1:
@@ -284,10 +363,10 @@ async def test_lease_file_changes_do_not_trigger_a_recheck(
     directory_locks = 0
     directory_lock = _storage._lease_directory_lock
 
-    def counted(directory: Path) -> Any:
+    def counted(directory: Path, **kwargs: bool) -> Any:
         nonlocal directory_locks
         directory_locks += 1
-        return directory_lock(directory)
+        return directory_lock(directory, **kwargs)
 
     try:
         assert await anext(updates) == {SESSION_ID: LeaseHolder(os.getpid())}
@@ -344,10 +423,10 @@ async def test_does_not_spin_on_a_holder_this_process_cannot_see(
     reads = 0
     read_holders = _session_lease_poll._read_held_leases
 
-    def counted(*args: Any) -> Any:
+    def counted(*args: Any, **kwargs: Any) -> Any:
         nonlocal reads
         reads += 1
-        return read_holders(*args)
+        return read_holders(*args, **kwargs)
 
     monkeypatch.setattr(_session_lease_poll, "_process_exit_descriptor", invisible)
     monkeypatch.setattr(_session_lease_poll, "_read_held_leases", counted)

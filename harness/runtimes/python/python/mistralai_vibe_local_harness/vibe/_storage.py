@@ -2887,12 +2887,16 @@ def session_is_live(root: Path, session_id: str) -> bool:
         return False
 
 
-def sweep_session_leases(root: Path) -> dict[str, int | None]:
-    """Map each held session to its holder's process ID, deleting unheld lease files."""
+def sweep_session_leases(root: Path, *, wait: bool = True) -> dict[str, int | None]:
+    """Map each held session to its holder's process ID, deleting unheld lease files.
+
+    With ``wait=False``, raise ``BlockingIOError`` at once when another process
+    holds the registry lock, instead of waiting for it.
+    """
     directory = root / "active"
     if not directory.is_dir():
         return {}
-    with _lease_directory_lock(directory):
+    with _lease_directory_lock(directory, blocking=wait):
         return _sweep_lease_directory(directory)
 
 
@@ -7318,12 +7322,12 @@ def _next_generation(generation_root: Path, snapshot_sequence: int) -> str:
 
 
 @contextmanager
-def _lease_directory_lock(directory: Path) -> Iterator[None]:
+def _lease_directory_lock(directory: Path, *, blocking: bool = True) -> Iterator[None]:
     # Unlike touch, this keeps the registry mtime unchanged for polling readers.
     flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0)
     file = os.fdopen(os.open(directory / ".registry", flags, 0o600), "r+b")
     try:
-        _acquire_file_lock(file, blocking=True)
+        _acquire_file_lock(file, blocking=blocking)
     except BaseException:
         file.close()
         raise
