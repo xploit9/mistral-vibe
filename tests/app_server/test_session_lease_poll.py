@@ -203,19 +203,30 @@ async def test_keeps_watching_after_a_failed_poll(
     sweep = _session_lease_poll.sweep_session_leases
     sweeps = 0
     warnings: list[str] = []
+    infos: list[str] = []
 
-    def failing_twice(root: Path) -> dict[str, int | None]:
+    def failing(root: Path) -> dict[str, int | None]:
         nonlocal sweeps
         sweeps += 1
         if sweeps in {2, 3}:
+            # A busy lock is routine with many sessions: no warning.
             raise BlockingIOError("lease directory busy")
+        if sweeps in {4, 5}:
+            raise PermissionError("lease directory unreadable")
         return sweep(root)
 
-    monkeypatch.setattr(_session_lease_poll, "sweep_session_leases", failing_twice)
+    monkeypatch.setattr(_session_lease_poll, "sweep_session_leases", failing)
+    monkeypatch.setattr(_session_lease_poll, "_LEASE_POLL_S", 0.05)
+    monkeypatch.setattr(_session_lease_poll, "_busy_reported", False)
     monkeypatch.setattr(
         _session_lease_poll.logger,
         "warning",
         lambda message, *_args, **_kwargs: warnings.append(message),
+    )
+    monkeypatch.setattr(
+        _session_lease_poll.logger,
+        "info",
+        lambda message, *_args, **_kwargs: infos.append(message),
     )
     updates = watch_session_leases(tmp_path)
     try:
@@ -231,8 +242,9 @@ async def test_keeps_watching_after_a_failed_poll(
     finally:
         await updates.aclose()
 
-    assert sweeps > 3
+    assert sweeps > 5
     assert warnings == ["Session lease poll failed"]
+    assert infos == ["Session lease registry busy; polls retry quietly"]
 
 
 @pytest.mark.asyncio

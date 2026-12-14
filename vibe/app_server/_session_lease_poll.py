@@ -15,6 +15,7 @@ from vibe.observability.logging import logger
 
 # Polled, not watched: lease probes touch lease files and would wake every watcher.
 _LEASE_POLL_S = 2.0
+_busy_reported = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,6 +122,9 @@ async def watch_session_leases(
         failing = False
         try:
             held = await asyncio.to_thread(_read_held_leases, storage_root)
+        except BlockingIOError:
+            _report_busy()
+            held = {}
         except OSError:
             logger.warning("Session lease poll failed", exc_info=True)
             held = {}
@@ -133,6 +137,9 @@ async def watch_session_leases(
             wake.clear()
             try:
                 current = await asyncio.to_thread(_read_held_leases, storage_root)
+            except BlockingIOError:
+                _report_busy()
+                continue
             except OSError:
                 if not failing:
                     logger.warning("Session lease poll failed", exc_info=True)
@@ -146,6 +153,16 @@ async def watch_session_leases(
                 yield changes
     finally:
         exits.close()
+
+
+def _report_busy() -> None:
+    # Another process held the lease registry's lock past the wait (on Windows
+    # msvcrt gives up after 10 s), which many open sessions make routine: the
+    # next poll tries again.
+    global _busy_reported
+    if not _busy_reported:
+        _busy_reported = True
+        logger.info("Session lease registry busy; polls retry quietly")
 
 
 def _read_held_leases(storage_root: Path) -> dict[str, LeaseHolder]:
