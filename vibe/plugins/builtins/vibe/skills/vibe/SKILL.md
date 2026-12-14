@@ -784,6 +784,10 @@ not run yet: Vibe reports them as a config issue.
 In the CLI, `/hooks` lists these files and the plugin hooks, and adds, edits
 or deletes the hooks of the two `hooks.toml` files (see `vibe-cli:cli`).
 
+A resumed session uses the current `hooks.toml` files. A session left
+mid-turn keeps its old hooks until that turn ends, then takes the current ones
+from its next turn.
+
 A duplicate `name` across the two files is reported as a config issue and the
 project entry wins. Config-load errors (invalid TOML, missing required
 fields) surface in the TUI as warnings and the offending hook is skipped.

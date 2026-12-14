@@ -1510,6 +1510,12 @@ class UnifiedHarnessSessionBackendHost:  # noqa: PLR0904 - implements the app-se
                             # generation is replayed under its own.
                             proven=proven if stored is proven.stored else None,
                         )
+                        persisted = stored.runtime_state.session_metadata
+                        if hook_bindings is not None and list(
+                            persisted.hook_bindings
+                        ) != list(hook_bindings):
+                            # Not rebound above (left mid-turn): rebind once idle.
+                            session._defer_hook_rebind(list(hook_bindings))
                     finally:
                         proven.discard()
                 except BaseException:
@@ -4224,7 +4230,7 @@ class UnifiedHarnessSessionBackendHost:  # noqa: PLR0904 - implements the app-se
         Only a quiescent session with an empty journal is rebound: there is nothing to
         replay, so changing the Core's bindings cannot diverge. A crash-mid-turn session
         (non-empty journal) keeps its persisted bindings so replay stays deterministic;
-        the edited hooks then apply on its next clean session. The fresh set is persisted
+        the Session binds the edited hooks once idle (``_defer_hook_rebind``). The fresh set is persisted
         (a compaction-style generation write) so a subsequent crash replays against the
         bindings the Core actually ran with.
         """
