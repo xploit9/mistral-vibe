@@ -92,7 +92,7 @@ async def test_configured_advisor_waits_for_the_main_model_to_request_it(
     assert len(calls) == 2 and _MODEL not in calls
 
 
-@pytest.mark.parametrize("first_response", ["rate_limit", "output_limit"])
+@pytest.mark.parametrize("first_response", ["rate_limit", "output_limit", "tool_call"])
 async def test_consult_after_work_and_receive_advice_in_the_same_turn(
     first_response: str,
     backend_contract_session: AppServerSession,
@@ -103,6 +103,8 @@ async def test_consult_after_work_and_receive_advice_in_the_same_turn(
     reply = backend_contract_mistral_response
     trace: list[str] = []
     advisor_caps: list[int] = []
+    efforts: list[str | None] = []
+    nudged: list[bool] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
         payload = json.loads(request.content)
@@ -117,6 +119,8 @@ async def test_consult_after_work_and_receive_advice_in_the_same_turn(
             assert _QUESTION in text and _EVIDENCE in text and _TASK in text
             assert '[tool vibe.todo] {\\"action\\": \\"read\\"' in text, text
             advisor_caps.append(payload["max_tokens"])
+            efforts.append(payload.get("reasoning_effort"))
+            nudged.append("You have no tools and cannot check" in text)
             if len(advisor_caps) == 1:
                 trace.append("first attempt failed")
                 if first_response == "rate_limit":
@@ -124,6 +128,14 @@ async def test_consult_after_work_and_receive_advice_in_the_same_turn(
                         429,
                         headers={"Retry-After": "1"},
                         json={"message": "Temporary limit"},
+                    )
+                if first_response == "tool_call":
+                    # A "Let me check" preamble before a tool it does not have.
+                    return _call(
+                        lambda _text, **kw: reply("Let me check the file.", **kw),
+                        "read_file",
+                        "peek",
+                        {"path": "cache.py"},
                     )
                 return reply("", finish_reason="length")
             trace.append("consultation")
@@ -149,8 +161,18 @@ async def test_consult_after_work_and_receive_advice_in_the_same_turn(
         "consultation",
         "advice delivered",
     ]
-    assert len(advisor_caps) == 2
-    assert (advisor_caps[1] > advisor_caps[0]) == (first_response == "output_limit")
+    assert advisor_caps == [8192, 8192]
+    # A review reasons at medium; reasoning that fills the budget retries at the
+    # least, and a reach for a tool is re-asked for plain text.
+    assert (
+        efforts
+        == {
+            "rate_limit": ["medium", "medium"],
+            "output_limit": ["medium", "low"],
+            "tool_call": ["medium", "medium"],
+        }[first_response]
+    )
+    assert nudged == [False, first_response == "tool_call"]
     inspect, review = [
         entry for entry in session.history if isinstance(entry, PublicEffectEntry)
     ]

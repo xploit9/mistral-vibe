@@ -235,11 +235,15 @@ ends by printing a non-zero `$?`, Vibe appends one reminder to call
 none after the advisor was consulted, in subagents, or when tool filters or a
 `never` permission keep the model from calling it.
 
-Vibe permits three such calls per turn. The advisor uses its model's own
-thinking level. Brief provider retries and recovery from an empty reply at the
-output limit share a 150-second deadline. A failure
-reports a reason and lets the main model continue, and the app server log
-records why the advisor could not run. Tool filters and
+Vibe permits three such calls per turn. The advisor reasons at medium when its
+model offers that level and defaults to high or max, and has 8,192 output
+tokens for its reasoning and answer. A reply that tries to call a tool is asked
+again for plain text, and a reply whose reasoning used the whole budget is
+retried at the model's lowest level. Advice cut off at the limit returns with a
+note that it was cut. Brief provider retries and these second attempts share a
+150-second deadline. A failure reports a reason, such as a billing refusal
+(HTTP 402) or the deadline, and lets the main model continue, and the app
+server log records why the advisor could not run. Tool filters and
 `[tools.consult_advisor]` permissions apply to this call.
 
 For longer consultations, the main agent can start a named advisor subagent.

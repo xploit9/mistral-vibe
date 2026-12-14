@@ -196,3 +196,58 @@ async def test_a_consultation_sends_the_conversation_or_falls_back_to_the_questi
     assert "Advisor could not read the session history (RuntimeError)" in [
         record.getMessage() for record in caplog.records
     ]
+
+
+def _reply(text: str, finish: str) -> Any:
+    from mistralai_vibe_local_harness.protocol import RustTokenUsage
+    from mistralai_vibe_local_harness.vibe import UtilityReply
+
+    usage = RustTokenUsage(input_tokens=1, output_tokens=8192, total_tokens=8193)
+    return UtilityReply(text=text, usage=usage, finish_reason=finish)  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("replies", "outcome"),
+    [
+        ([("Half an answer", "length")], "Half an answer" + _advisor._CUT_OFF),
+        ([("Let me check.", "tool_call"), ("Use a lock.", "stop")], "Use a lock."),
+        ([("Let me check.", "tool_call")] * 2, "tried to call a tool"),
+        ([("", "length")] * 2, "whole output budget reasoning"),
+        ([402], r"billing \(HTTP 402\).*Provider says: budget exhausted"),
+    ],
+)
+async def test_a_review_returns_partial_advice_or_says_why_it_has_none(
+    monkeypatch: pytest.MonkeyPatch, replies: list[Any], outcome: str
+) -> None:
+    from mistralai_vibe_local_harness.vibe import UtilityCompletionError
+
+    async def complete(**_: object) -> Any:
+        step = replies.pop(0)
+        if step == 402:
+            raise UtilityCompletionError(
+                "refused", status=402, rejection=None, explanation="budget exhausted"
+            )
+        return _reply(*step)
+
+    monkeypatch.setattr(_advisor, "complete_once", complete)
+    config = VibeConfigSchema(active_model=_MAIN, advisor_model=_LARGE_4)
+    review = _advisor.request_advice(
+        config,
+        config.models[_LARGE_4],
+        "brief",
+        session_id="s",
+        credentials_for=lambda _: None,  # type: ignore[arg-type, return-value]
+        budget=None,
+    )
+    if outcome[0].isupper():
+        assert await review == outcome
+    else:
+        with pytest.raises(AdvisorUnavailableError, match=outcome):
+            await review
+    assert not replies
+
+
+def test_a_long_question_is_clipped_not_refused() -> None:
+    args = AdvisorConsultArgs(question="q" * 9_000, evidence="e" * 9_000)
+    assert len(_advisor._clip(args.question, _advisor._NOTE_CHARS)) < 8_100
