@@ -7321,6 +7321,10 @@ def _next_generation(generation_root: Path, snapshot_sequence: int) -> str:
     return f"{generation:016d}"
 
 
+_WINDOWS_LOCK_WAIT_S = 10.0
+_WINDOWS_LOCK_RETRY_S = 0.02
+
+
 @contextmanager
 def _lease_directory_lock(directory: Path, *, blocking: bool = True) -> Iterator[None]:
     # Unlike touch, this keeps the registry mtime unchanged for polling readers.
@@ -7353,13 +7357,19 @@ def _acquire_file_lock(file: Any, *, blocking: bool = False) -> None:
             # Byte 0 is locked by another handle; skip the seed and let the
             # lock call below report the contention.
             pass
-        os.lseek(descriptor, 0, os.SEEK_SET)
-        try:
-            mode = msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK
-            msvcrt.locking(file.fileno(), mode, 1)
-        except OSError as exc:
-            raise BlockingIOError from exc
-        return
+        # LK_LOCK retries once a second for 10 s, so a lock held for a moment
+        # costs a waiter a whole second: retry often, to the same bound.
+        deadline = time.monotonic() + (_WINDOWS_LOCK_WAIT_S if blocking else 0)
+        while True:
+            os.lseek(descriptor, 0, os.SEEK_SET)
+            try:
+                msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+            except OSError as exc:
+                if time.monotonic() >= deadline:
+                    raise BlockingIOError from exc
+                time.sleep(_WINDOWS_LOCK_RETRY_S)
+            else:
+                return
     import fcntl
 
     try:

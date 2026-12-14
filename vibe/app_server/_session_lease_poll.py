@@ -19,6 +19,7 @@ from vibe.observability.logging import logger
 # the jitter keeps many servers from polling in step.
 _LEASE_POLL_S = 5.0
 _LEASE_POLL_JITTER = 0.2
+_BUSY_RETRY_S = 0.5
 _busy_reported = False
 
 
@@ -135,10 +136,16 @@ async def watch_session_leases(
             failing = True
         exits.follow(held)
         yield dict(held)
+        skipped = False
         while True:
-            pause = _LEASE_POLL_S * random.uniform(
-                1 - _LEASE_POLL_JITTER, 1 + _LEASE_POLL_JITTER
+            # A skipped round retries soon, so a busy moment does not cost a period.
+            pause = (
+                random.uniform(_BUSY_RETRY_S / 2, _BUSY_RETRY_S)
+                if skipped
+                else _LEASE_POLL_S
+                * random.uniform(1 - _LEASE_POLL_JITTER, 1 + _LEASE_POLL_JITTER)
             )
+            skipped = False
             with suppress(TimeoutError):
                 await asyncio.wait_for(wake.wait(), pause)
             wake.clear()
@@ -149,6 +156,7 @@ async def watch_session_leases(
                 )
             except BlockingIOError:
                 _report_busy()
+                skipped = True
                 continue
             except OSError:
                 if not failing:

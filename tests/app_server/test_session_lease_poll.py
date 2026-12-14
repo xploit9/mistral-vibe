@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 from typing import Any
 
 import pytest
@@ -23,6 +24,7 @@ SESSION_ID = "11111111-2222-3333-4444-555555555555"
 OTHER_SESSION_ID = "66666666-7777-8888-9999-000000000000"
 HOLD_LEASE = """
 import sys
+import time
 from pathlib import Path
 from mistralai_vibe_local_harness.vibe._storage import SessionLease
 
@@ -249,6 +251,7 @@ async def test_keeps_watching_after_a_failed_poll(
 
 HOLD_REGISTRY = """
 import sys
+import time
 from pathlib import Path
 from mistralai_vibe_local_harness.vibe._storage import _lease_directory_lock
 
@@ -324,6 +327,84 @@ async def test_only_the_first_read_waits_for_a_busy_registry(
 
     # Assert
     assert waits == [True, False, False, False]
+
+
+@pytest.mark.asyncio
+async def test_a_skipped_poll_retries_before_a_full_period(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """*Prepare*: A sweep that finds the registry busy on the first poll only.
+    *Do*: Read the first snapshot and the poll that reports a holder.
+    *Assert*: The retry after the busy round came well inside a poll period.
+    """
+    # Prepare
+    monkeypatch.setattr(_session_lease_poll, "_LEASE_POLL_S", 0.5)
+    monkeypatch.setattr(_session_lease_poll, "_BUSY_RETRY_S", 0.05, raising=False)
+    calls: list[float] = []
+
+    def sweep(_root: Path, *, wait: bool = True) -> dict[str, int | None]:
+        calls.append(time.monotonic())
+        if len(calls) == 2:
+            raise BlockingIOError("lease directory busy")
+        return {SESSION_ID: 1} if len(calls) > 2 else {}
+
+    monkeypatch.setattr(_session_lease_poll, "sweep_session_leases", sweep)
+    updates = watch_session_leases(tmp_path)
+
+    # Do
+    try:
+        for _ in range(2):
+            await asyncio.wait_for(anext(updates), 5)
+    finally:
+        await updates.aclose()
+
+    # Assert
+    assert len(calls) == 3
+    assert calls[2] - calls[1] < 0.2
+
+
+HOLD_REGISTRY_BRIEFLY = """
+import sys
+import time
+import time
+from pathlib import Path
+from mistralai_vibe_local_harness.vibe._storage import _lease_directory_lock
+
+with _lease_directory_lock(Path(sys.argv[1])):
+    print("held", flush=True)
+    time.sleep(0.2)
+"""
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_open_takes_the_registry_soon_after_it_is_freed(
+    tmp_path: Path,
+) -> None:
+    """*Prepare*: Another process holds the lease registry's lock for 0.2 s.
+    *Do*: Open a session lease meanwhile, waiting as an open does.
+    *Assert*: The open finishes well before msvcrt's one-second retry.
+    """
+    # Prepare
+    (tmp_path / "active").mkdir()
+    holder = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        HOLD_REGISTRY_BRIEFLY,
+        str(tmp_path / "active"),
+        stdout=asyncio.subprocess.PIPE,
+    )
+    assert holder.stdout is not None
+    assert (await holder.stdout.readline()).strip() == b"held"
+
+    # Do
+    started = asyncio.get_running_loop().time()
+    lease = await asyncio.to_thread(SessionLease(tmp_path, SESSION_ID).acquire)
+    elapsed = asyncio.get_running_loop().time() - started
+    lease.release()
+    await holder.wait()
+
+    # Assert
+    assert elapsed < 0.8
 
 
 @pytest.mark.asyncio
