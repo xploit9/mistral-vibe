@@ -18,6 +18,11 @@ use vibe_rs::worktree_gate;
 use vibe_rs::{agents, event_loop, observability, session_exit, setup, terminal, ui, utils};
 
 fn main() -> std::process::ExitCode {
+    // Before anything reads the environment: the launch file stands in for a wrapper launcher.
+    if let Err(error) = vibe_rs::startup::apply_launch_file() {
+        session_exit::print_error(&format!("Invalid launch file {error}"));
+        return std::process::ExitCode::from(1);
+    }
     // Capture and scrub OSC7577_TOKEN before any thread or child process spawns.
     let resume_token = vibe_rs::program_resume::capture_and_scrub_token();
     let invocation_cwd = std::env::current_dir().ok();

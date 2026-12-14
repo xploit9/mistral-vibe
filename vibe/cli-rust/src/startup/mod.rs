@@ -4,6 +4,7 @@ mod attach;
 pub mod banners;
 pub mod failure;
 mod launch;
+mod launch_file;
 mod reads;
 mod trust;
 
@@ -63,6 +64,7 @@ pub use launch::{
     agent_ready_duration_ms, first_frame_duration_ms, launch_from_env, mark_first_draw,
     resolve_launch, resolve_launch_cwd, StartupRecorder,
 };
+pub use launch_file::{app_server_env, apply_launch_file, parse_launch_file, LaunchFile};
 pub use reads::{
     read_ask_confirmation_on_exit, read_collapse_turn_details, read_enable_sticky_prompt,
     read_pr_monitoring, read_show_subagent_status_list, read_show_thinking_nodes, read_tokens,

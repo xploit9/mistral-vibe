@@ -36,6 +36,7 @@ impl ChildHandle {
         cmd.args(&launch.args)
             .args(extra_args)
             .envs(env.iter().copied())
+            .envs(crate::startup::app_server_env().iter().cloned())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             // Never inherited: the TUI owns the terminal, and anything the child
