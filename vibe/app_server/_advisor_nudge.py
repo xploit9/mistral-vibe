@@ -2,11 +2,12 @@
 
 The advisor runs only during difficult work, when the main model calls
 ``consult_advisor``. Smaller models seldom decide to, so this hook gives the
-decision a concrete trigger: the first time a tool call fails again with the same
-input in a turn, it appends one reminder to that result. A failure is a failed
-tool result, or a command whose ``returncode`` is not zero or that timed out. A
-command that reports ``$?`` itself (``pytest; echo "exit=$?"``) exits 0, so its
-last output line's number is taken as its status.
+decision a concrete trigger: the first time a tool call fails again in a turn
+with the same input and the same output, digits aside, it appends one reminder
+to that result. A rerun whose output changed is progress, not a repeat. A failure
+is a failed tool result, or a command whose ``returncode`` is not zero or that
+timed out. A command that reports ``$?`` itself (``pytest; echo "exit=$?"``)
+exits 0, so its last output line's number is taken as its status.
 
 It stays quiet in a session that has no advisor now, in subagents (they never
 register), after the model consulted the advisor in the turn, and after one
@@ -24,6 +25,7 @@ import re
 
 from mistralai_vibe_local_harness.protocol import (
     RustAlwaysHookSelector,
+    RustContentBlock,
     RustExternalToolCall,
     RustHarnessHookBinding,
     RustPostToolCallHookInput,
@@ -44,13 +46,15 @@ from vibe.utils import VIBE_WARNING_TAG
 
 ADVISOR_NUDGE_BINDING_ID = "builtin:advisor_nudge"
 ADVISOR_NUDGE = (
-    f"<{VIBE_WARNING_TAG}>\nThis failed again with the same input. Before another "
+    f"<{VIBE_WARNING_TAG}>\nThis failed again the same way. Before another "
     f"attempt, call `{ADVISOR_TOOL_NAME}` with the question you are stuck on; it reads "
     f"this conversation. Then continue with your own verification.\n</{VIBE_WARNING_TAG}>"
 )
 
 # The number ending a line, as `echo "exit=$?"` prints it.
 _ECHOED_STATUS = re.compile(r"(-?\d+)\s*$")
+# Timings, timestamps and process ids differ between two runs of the same failure.
+_DIGITS = re.compile(r"\d+")
 
 # Whether each open main session has an advisor now, by session id.
 type AdvisorSessions = dict[str, Callable[[], bool]]
@@ -59,7 +63,7 @@ type AdvisorSessions = dict[str, Callable[[], bool]]
 @dataclass
 class _Turn:
     turn_id: str | None
-    failed: set[str] = field(default_factory=set)
+    failed: set[int] = field(default_factory=set)
     done: bool = False
 
 
@@ -88,6 +92,38 @@ def _failed(call: RustExternalToolCall, result: RustToolResult) -> bool:
     lines = str(output.get("stdout", "")).strip().splitlines()
     status = _ECHOED_STATUS.search(lines[-1]) if lines else None
     return status is not None and int(status.group(1)) != 0
+
+
+def _shown(result: RustToolResult) -> list[RustContentBlock]:
+    """What Core shows the model for ``result``, as ``model_tool_result_content`` in
+    harness/core/src/core/tools/result.rs renders it. Core reads ``structured_content``
+    only while ``content`` is empty, and bash leaves it empty: a block added to such a
+    result must come after this, or it hides the command's output.
+    """
+    if result.content:
+        return result.content
+    value: object = result.structured_content
+    if isinstance(result, RustToolFailureResult):
+        error = result.error
+        failure: dict[str, object] = {
+            "type": "error",
+            "error": {
+                "name": error.code,
+                "message": error.message,
+                "details": error.details,
+            },
+        }
+        if value is not None:
+            failure["output"] = value
+        value = {"result": failure}
+    elif value is None:
+        return []
+    text = (
+        value
+        if isinstance(value, str)
+        else json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    )
+    return [RustTextContentBlock(text=text)]
 
 
 def _signature(call: RustExternalToolCall) -> str:
@@ -126,12 +162,17 @@ def advisor_nudge_hook(sessions: AdvisorSessions) -> PostToolCallHookHandler:
             turn.done = True
         if turn.done or not _failed(call, result):
             return _passthrough(result)
-        signature = _signature(call)
-        if signature not in turn.failed:
-            turn.failed.add(signature)
+        shown = _shown(result)
+        output = "".join(
+            block.text for block in shown if isinstance(block, RustTextContentBlock)
+        )
+        # Hashed: a turn may fail many times with long output.
+        repeat = hash((_signature(call), _DIGITS.sub("#", output)))
+        if repeat not in turn.failed:
+            turn.failed.add(repeat)
             return _passthrough(result)
         turn.done = True
-        content = [*result.content, RustTextContentBlock(text=ADVISOR_NUDGE)]
+        content = [*shown, RustTextContentBlock(text=ADVISOR_NUDGE)]
         return RustPostToolCallHookResult(
             output=RustPostToolCallOutput(
                 tool_result=result.model_copy(update={"content": content})

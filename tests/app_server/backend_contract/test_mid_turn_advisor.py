@@ -31,7 +31,7 @@ _EVIDENCE = (
 )
 _ADVICE = "Assert the exact value after releasing the writer."
 _BRIEF = {"question": _QUESTION, "evidence": _EVIDENCE}
-_REMINDER = "This failed again with the same input"
+_REMINDER = "This failed again the same way"
 
 
 @pytest.fixture
@@ -255,6 +255,7 @@ def _fail_twice(
     tool: str,
     arguments: dict[str, str],
     reminded: list[bool],
+    second_results: list[str] | None = None,
 ) -> Callable[[httpx.Request], httpx.Response]:
     """A model that repeats one failing call per turn, noting where the reminder shows."""
 
@@ -264,6 +265,8 @@ def _fail_twice(
         results = [m for m in messages[turn + 1 :] if m["role"] == "tool"]
         reminded.append(any(_REMINDER in json.dumps(m) for m in results))
         if len(results) == 2:
+            if second_results is not None:
+                second_results.append(json.dumps(results[-1]))
             return reply("Stopped retrying.")
         return _call(reply, tool, f"{tool}-{len(reminded)}", arguments)
 
@@ -285,9 +288,10 @@ async def test_a_repeated_failure_reminds_the_main_model_to_consult(
 ) -> None:
     session = backend_contract_session
     reminded: list[bool] = []
+    second_results: list[str] = []
     backend_contract_mistral_api.mock(
         side_effect=_fail_twice(
-            backend_contract_mistral_response, tool, arguments, reminded
+            backend_contract_mistral_response, tool, arguments, reminded, second_results
         )
     )
     await _configure(session, "" if setup == "off" else _MODEL, deny=setup == "denied")
@@ -301,6 +305,10 @@ async def test_a_repeated_failure_reminds_the_main_model_to_consult(
 
     # Each turn: only the request after its second identical failure carries the reminder.
     assert reminded == [False, False, setup == "on"] * 2
+    # Bash keeps its output in structured_content: the reminder must not hide it.
+    if tool == "bash":
+        assert len(second_results) == 2
+        assert all("returncode" in result for result in second_results)
 
 
 async def test_a_resumed_session_still_gets_the_reminder(

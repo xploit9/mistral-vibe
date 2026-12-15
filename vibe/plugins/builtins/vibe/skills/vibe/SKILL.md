@@ -1174,8 +1174,8 @@ so send only the question you need decided. Give the advice serious weight;
 if your evidence contradicts it, say so in one more consultation. You can
 consult up to three times per turn. The tool-free advice returns in the same
 turn and uses the shared session budget. When a tool call fails
-again with the same input, Vibe appends one reminder to that result asking you
-to consult before another attempt; this happens once per turn at most, and only
+again with the same input and the same output, Vibe appends one reminder after
+that result's output asking you to consult before another attempt; this happens once per turn at most, and only
 while you can call `consult_advisor`. An empty `advisor_model` disables it.
 
 The main agent can also start a named `vibe-advisor` for a longer consultation.

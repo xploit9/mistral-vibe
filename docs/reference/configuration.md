@@ -228,10 +228,10 @@ turn. Clients show the call as "Seeking wisdom" while it runs, then "Sought
 wisdom from" the advisor model, with the advice as its body. The terminal
 gives it a row of its own, outside tool groups and `Worked for` groups. The
 conversation goes to the advisor model's provider, which may differ
-from the main model's. If a tool call fails again with
-the same input in a turn, such as a command that exits non-zero twice or
-ends by printing a non-zero `$?`, Vibe appends one reminder to call
-`consult_advisor` to that result. It adds at most one reminder per turn, and
+from the main model's. If a tool call fails again in a turn with the same
+input and the same output, numbers aside, such as a command that exits
+non-zero twice or ends by printing a non-zero `$?`, Vibe appends one reminder
+to call `consult_advisor` to that result, after the output. It adds at most one reminder per turn, and
 none after the advisor was consulted, in subagents, or when tool filters or a
 `never` permission keep the model from calling it.
 

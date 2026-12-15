@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -58,18 +59,15 @@ def _bash(arguments: JsonObject) -> RustHookToolCall:
     )
 
 
-def _ran(returncode: int) -> RustToolSuccessResult:
+# Bash results as Core returns them: the output is in structured_content only.
+def _ran(returncode: int, stdout: str = "") -> RustToolSuccessResult:
     return RustToolSuccessResult(
-        content=[RustTextContentBlock(text=f"exit {returncode}")],
-        structured_content={"stdout": "", "stderr": "", "returncode": returncode},
+        structured_content={"stdout": stdout, "stderr": "", "returncode": returncode}
     )
 
 
 def _printed(stdout: str) -> RustToolSuccessResult:
-    return RustToolSuccessResult(
-        content=[RustTextContentBlock(text=stdout)],
-        structured_content={"stdout": stdout, "stderr": "", "returncode": 0},
-    )
+    return _ran(0, stdout)
 
 
 def _texts(result: RustToolSuccessResult | RustToolFailureResult) -> list[str]:
@@ -116,7 +114,10 @@ async def test_a_check_that_fails_again_gets_one_reminder_per_turn(
     next_turn = await nudge(_bash(_FAILING), _ran(1), turn_id="turn-2")
 
     assert ADVISOR_NUDGE not in first + passing
-    assert again == ["exit 1", ADVISOR_NUDGE]
+    assert [json.loads(again[0]), again[1]] == [
+        {"stdout": "", "stderr": "", "returncode": 1},
+        ADVISOR_NUDGE,
+    ]
     assert ADVISOR_NUDGE not in third
     # A new turn starts counting again: one failure is no repeat yet.
     assert ADVISOR_NUDGE not in next_turn
@@ -150,6 +151,64 @@ async def test_a_repeated_tool_failure_or_timeout_counts(tmp_path: Path) -> None
     assert ADVISOR_NUDGE in await nudge(
         _bash({"command": "sleep 9"}), timed_out, turn_id="t2"
     )
+
+
+@pytest.mark.asyncio
+async def test_the_reminder_follows_the_output_the_model_would_have_read(
+    tmp_path: Path,
+) -> None:
+    timed_out = RustToolSuccessResult(
+        structured_content={"stdout": "started", "returncode": 1, "timed_out": True}
+    )
+    failure = RustToolFailureResult(
+        structured_content={"stdout": "step 1"},
+        error=RustProtocolError(
+            code="timeout", message="Command timed out", retryable=False
+        ),
+    )
+    shown = {}
+    for turn, result in (("t1", timed_out), ("t2", failure)):
+        nudge = _Nudge(tmp_path)
+        await nudge(_bash(_FAILING), result, turn_id=turn)
+        output, reminder = await nudge(_bash(_FAILING), result, turn_id=turn)
+        assert reminder == ADVISOR_NUDGE
+        shown[turn] = json.loads(output)
+
+    # As harness/core/src/core/tools/result.rs renders a result with no content.
+    assert shown["t1"] == timed_out.structured_content
+    assert shown["t2"] == {
+        "result": {
+            "type": "error",
+            "error": {
+                "name": "timeout",
+                "message": "Command timed out",
+                "details": None,
+            },
+            "output": {"stdout": "step 1"},
+        }
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_changed_output_is_progress_not_a_repeat(tmp_path: Path) -> None:
+    nudge = _Nudge(tmp_path)
+    # The script was fixed between the runs; the command text was not.
+    first = await nudge(_bash(_FAILING), _ran(1, "JSONDecodeError at line 2744"))
+    second = await nudge(_bash(_FAILING), _ran(1, "no object found for ['en']"))
+    third = await nudge(_bash(_FAILING), _ran(1, "no object found for ['en']"))
+
+    assert ADVISOR_NUDGE not in first + second
+    assert third[-1] == ADVISOR_NUDGE
+
+
+@pytest.mark.asyncio
+async def test_only_digits_changed_still_counts(tmp_path: Path) -> None:
+    nudge = _Nudge(tmp_path)
+
+    await nudge(_bash(_FAILING), _ran(1, "1 failed in 0.12s at 10:31:23"))
+    again = await nudge(_bash(_FAILING), _ran(1, "1 failed in 0.31s at 10:36:17"))
+
+    assert again[-1] == ADVISOR_NUDGE
 
 
 @pytest.mark.asyncio
