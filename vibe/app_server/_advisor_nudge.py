@@ -172,6 +172,8 @@ def advisor_nudge_hook(sessions: AdvisorSessions) -> PostToolCallHookHandler:
             turn.failed.add(repeat)
             return _passthrough(result)
         turn.done = True
+        # shortcut: Core's large-output check counts this output twice (here and in
+        # structured_content), so a 5k-10k token result is saved to a file sooner; fine once per turn.
         content = [*shown, RustTextContentBlock(text=ADVISOR_NUDGE)]
         return RustPostToolCallHookResult(
             output=RustPostToolCallOutput(
