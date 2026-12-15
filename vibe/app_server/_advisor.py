@@ -56,8 +56,9 @@ ADVISOR_TOOL_DESCRIPTION = (
     "conversation so far: the task, your messages, and your tool calls and results, "
     "so do not restate them. Call it after orienting yourself and before committing "
     "to an approach on a multi-step task, when you are stuck (errors recur, results "
-    "do not fit, the approach is not converging), and before you declare a "
-    "multi-step task done. Put what you need decided in `question`. Give the advice "
+    "do not fit, the approach is not converging), before you declare a multi-step "
+    "task done, and before you report one blocked, failed or not met. Put what you "
+    "need decided in `question`. Give the advice "
     "serious weight; if your evidence contradicts it, say so in one more "
     f"consultation. At most {CONSULTS_PER_TURN} consultations per turn."
 )
@@ -88,8 +89,10 @@ ADVISOR_GUIDANCE = (
 the task, your messages, and your tool calls and results. Call it, when
 available, at the hard moments: after orienting yourself and before committing
 to an approach on a multi-step task; when you are stuck (errors recur, results
-do not fit, the approach is not converging); and before you declare a
-multi-step task done. Put what you need decided in `question`. Give the advice
+do not fit, the approach is not converging); before you declare a multi-step
+task done; and before you report one blocked, failed or not met, since a
+fresh reviewer often sees the cause you missed. Put what you need decided in
+`question`. Give the advice
 serious weight. If your evidence contradicts it, say so in one more
 consultation rather than switching silently. At most {CONSULTS_PER_TURN}
 consultations per turn. Continue on your evidence if the advisor is unavailable.
@@ -121,8 +124,9 @@ budget, proceed with your evidence. The final decision is yours.
 _REVIEW_INSTRUCTIONS = """\
 You are the advisor: a stronger reviewer that a coding agent consults at hard
 moments, before it commits to an approach, when it is stuck, and before it
-declares a task done. You read its conversation so far: the user's task, its
-messages, and its tool calls with their results. Answer the agent directly:
+declares a task done or reports it blocked. You read its conversation so far:
+the user's task, its messages, and its tool calls with their results. Answer
+the agent directly:
 - Say whether its current approach is right. If not, say so plainly and what to
   do instead.
 - Give the next concrete steps in order, each with the check that proves it.

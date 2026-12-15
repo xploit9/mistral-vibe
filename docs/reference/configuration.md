@@ -216,8 +216,9 @@ new sessions. Use `/advisor` to pick a saved or session-only choice, or
 
 The main model starts work immediately. During a turn, it can call
 `consult_advisor` at the hard moments: after orienting itself and before
-committing to an approach, when it is stuck, and before it declares a
-multi-step task done. The advisor reads the session's conversation: the
+committing to an approach, when it is stuck, before it declares a
+multi-step task done, and before it reports one blocked, failed or not met.
+The advisor reads the session's conversation: the
 user's messages, the main model's replies, and its tool calls with their
 results, including the current turn's. It reads up to the latest 500 history
 entries. A long history keeps the first and the latest user messages and the
