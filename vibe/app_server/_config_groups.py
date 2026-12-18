@@ -19,6 +19,7 @@ SETTING_GROUPS: tuple[tuple[str, str, frozenset[str]], ...] = (
             "models",
             "allowed_models",
             "compaction_model",
+            "advisor_model",
             "vision_model",
             "utility_models",
             "auto_compact_threshold",
