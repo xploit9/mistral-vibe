@@ -29,15 +29,23 @@ from vibe.app_server.models import (
     TextContentBlock,
 )
 from vibe.config_values import DEFAULT_LOG_LEVEL
-from vibe.core.config import VibeConfigSchema
+from vibe.core.config import DEFAULT_MODELS, ModelConfig, VibeConfigSchema
 from vibe.utils.tool_presentation import EffectCallDisplay, EffectResultDisplay
 
 _LARGE_4 = "mistral-large-4-0"
 _MAIN = "mistral-medium-3.5"
+# v3.2.5 no longer ships this model, so the tests declare it: the main model
+# must differ from the advisor's.
+_MODELS = {
+    **{model.alias: model for model in DEFAULT_MODELS},
+    _MAIN: ModelConfig(name="mistral-vibe-cli-latest", provider="mistral", alias=_MAIN),
+}
 
 
 def test_advisor_selection_is_independent_of_active_model() -> None:
-    config = VibeConfigSchema(active_model=_MAIN, advisor_model=_LARGE_4)
+    config = VibeConfigSchema(
+        models=_MODELS, active_model=_MAIN, advisor_model=_LARGE_4
+    )
     assert advisor_model_alias(config) == _LARGE_4
     view = project_config_view(config)
     assert view.advisor_model == _LARGE_4
@@ -64,7 +72,11 @@ def test_advisor_selection_is_independent_of_active_model() -> None:
 def test_ineligible_advisor_declines_without_affecting_the_main_route(
     config_input: dict[str, Any],
 ) -> None:
-    config = VibeConfigSchema.model_validate({"active_model": _MAIN, **config_input})
+    config = VibeConfigSchema.model_validate({
+        "models": _MODELS,
+        "active_model": _MAIN,
+        **config_input,
+    })
     assert advisor_profile(config) is None
     assert project_config_view(config).active_model.alias == _MAIN
     with pytest.raises(ValueError):
@@ -92,7 +104,9 @@ async def test_an_unavailable_consultation_logs_why(
             args,
             session_id="s",
             history=None,
-            config=VibeConfigSchema(active_model=_MAIN, advisor_model="unknown"),
+            config=VibeConfigSchema(
+                models=_MODELS, active_model=_MAIN, advisor_model="unknown"
+            ),
             credentials_for=lambda _: pytest.fail("no credentials needed"),
             budget=None,
         )
@@ -101,7 +115,9 @@ async def test_an_unavailable_consultation_logs_why(
             args,
             session_id="s",
             history=None,
-            config=VibeConfigSchema(active_model=_MAIN, advisor_model=_LARGE_4),
+            config=VibeConfigSchema(
+                models=_MODELS, active_model=_MAIN, advisor_model=_LARGE_4
+            ),
             credentials_for=None,
             budget=None,
         )
@@ -187,7 +203,9 @@ async def test_a_consultation_sends_the_conversation_or_falls_back_to_the_questi
 
     monkeypatch.setattr(_advisor, "request_advice", advise)
     caplog.set_level(logging.WARNING, logger="vibe")
-    config = VibeConfigSchema(active_model=_MAIN, advisor_model=_LARGE_4)
+    config = VibeConfigSchema(
+        models=_MODELS, active_model=_MAIN, advisor_model=_LARGE_4
+    )
     for history, question in [
         (conversation, "Which test?"),
         (unreadable, "Which test?"),
@@ -246,7 +264,9 @@ async def test_a_review_returns_partial_advice_or_says_why_it_has_none(
         return _reply(*step)
 
     monkeypatch.setattr(_advisor, "complete_once", complete)
-    config = VibeConfigSchema(active_model=_MAIN, advisor_model=_LARGE_4)
+    config = VibeConfigSchema(
+        models=_MODELS, active_model=_MAIN, advisor_model=_LARGE_4
+    )
     review = _advisor.request_advice(
         config,
         config.models[_LARGE_4],
@@ -317,7 +337,9 @@ async def test_each_consultation_logs_one_line_with_its_attempts(
     monkeypatch.setattr(_advisor, "complete_once", complete)
     monkeypatch.setattr(_advisor, "_DEADLINE_SECONDS", 0.2)
     caplog.set_level(logging.WARNING, logger="vibe")
-    config = VibeConfigSchema(active_model=_MAIN, advisor_model=_LARGE_4)
+    config = VibeConfigSchema(
+        models=_MODELS, active_model=_MAIN, advisor_model=_LARGE_4
+    )
 
     # Do
     try:
