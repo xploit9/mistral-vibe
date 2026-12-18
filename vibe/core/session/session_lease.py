@@ -31,26 +31,29 @@ _SWEPT: set[Path] = set()
 
 
 @contextmanager
-def lease_directory_lock(directory: Path) -> Iterator[None]:
+def lease_directory_lock(directory: Path, *, blocking: bool = True) -> Iterator[None]:
     """Hold ``directory``'s registry lock, the one lease owners acquire and
     release under; for writers, as it may write. Creates the registry file
     when missing, but never writes one that exists, so its mtime stays
     unchanged for readers polling it; never creates ``directory`` itself.
-    Raises ``FileNotFoundError`` when it is missing.
+    Raises ``FileNotFoundError`` when it is missing, and ``BlockingIOError``
+    at once when another process holds the lock and ``blocking`` is False.
     """
-    with _registry_lock(directory, create=True):
+    with _registry_lock(directory, create=True, blocking=blocking):
         yield
 
 
 @contextmanager
-def _registry_lock(directory: Path, *, create: bool) -> Iterator[None]:
+def _registry_lock(
+    directory: Path, *, create: bool, blocking: bool = True
+) -> Iterator[None]:
     """With ``create``, makes a missing registry. Without it, writes nothing:
     a missing registry raises ``FileNotFoundError``.
     """
     flags = os.O_RDWR | getattr(os, "O_BINARY", 0) | (os.O_CREAT if create else 0)
     file = os.fdopen(os.open(directory / _REGISTRY, flags, 0o600), "r+b")
     try:
-        acquire_file_lock(file, blocking=True)
+        acquire_file_lock(file, blocking=blocking)
     except BaseException:
         file.close()
         raise
@@ -259,14 +262,17 @@ class SessionLease:
         self.release()
 
 
-def sweep_session_leases(root: Path) -> dict[str, int | None]:
+def sweep_session_leases(root: Path, *, wait: bool = True) -> dict[str, int | None]:
     """Map each held session of the store at ``root`` to its holder's process
     ID, deleting the lease files no live process holds.
+
+    With ``wait=False``, raise ``BlockingIOError`` at once when another process
+    holds the registry lock, instead of waiting for it.
     """
     directory = root / _LEASES_DIR
     if not directory.is_dir():
         return {}
-    with lease_directory_lock(directory):
+    with lease_directory_lock(directory, blocking=wait):
         return _sweep(directory)
 
 
