@@ -9,8 +9,7 @@ from urllib.parse import urljoin
 
 from pydantic import JsonValue
 
-from vibe.app_server._dispatch import DispatchResult
-from vibe.app_server._model import validate_wire
+from vibe.app_server._dispatch import DispatchResult, validate_params
 from vibe.app_server.protocol import (
     RunOutputValidationParams,
     RunOutputValidationResponse,
@@ -37,7 +36,7 @@ class _ValidOutput(TypedDict):
 
 
 async def dispatch_run_output_validation(raw_params: object) -> DispatchResult:
-    params = validate_wire(RunOutputValidationParams, raw_params)
+    params = validate_params(RunOutputValidationParams, raw_params)
     verdict = await asyncio.to_thread(
         validate_run_output, params.output_schema, params.response
     )
