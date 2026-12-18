@@ -35,9 +35,17 @@ pub fn apply_runtime(app: &mut App, response: &Value) {
 
 /// Two catalogue entries can share a display name; their aliases tell the rows apart.
 fn name_shared_display_names(models: &mut [ModelOption]) {
-    let names: Vec<String> = models.iter().map(|model| model.display_name.clone()).collect();
+    let names: Vec<String> = models
+        .iter()
+        .map(|model| model.display_name.clone())
+        .collect();
     for model in models {
-        if names.iter().filter(|name| **name == model.display_name).count() > 1 {
+        if names
+            .iter()
+            .filter(|name| **name == model.display_name)
+            .count()
+            > 1
+        {
             model.display_name = format!("{} ({})", model.display_name, model.alias);
         }
     }
