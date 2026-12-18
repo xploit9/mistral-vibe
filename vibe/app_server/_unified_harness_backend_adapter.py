@@ -7234,15 +7234,19 @@ class UnifiedHarnessBackendHostAdapter:  # noqa: PLR0904 - implements app-server
     def _app_server_tools(self, context: UnifiedSessionContext) -> AppServerTools:
         """The tools the app server runs for a Session of ``context``."""
         orchestrator = context.config_orchestrator
+        # The advisor reads these, not ``context``: a closure over ``context`` would
+        # keep this copy of it alive beside the one the session runs on.
+        credentials_for = context.provider_credentials
+        completion_budget = context.completion_budget
         vibe = context.vibe_tools.runner_factory(
             context.storage_root,
             consult_advisor=lambda session_id, args: consult_mid_turn(
                 args,
                 session_id=session_id,
                 history=partial(self._advisor_history, session_id),
-                config=context.config_orchestrator.config,
-                credentials_for=context.provider_credentials,
-                budget=context.completion_budget.budget,
+                config=orchestrator.config,
+                credentials_for=credentials_for,
+                budget=completion_budget.budget,
             ),
             scheduled_loops=self.cron_scheduler,
             loop_anchor_of=self.loop_anchor_of,
