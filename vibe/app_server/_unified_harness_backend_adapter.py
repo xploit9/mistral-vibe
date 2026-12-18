@@ -14960,7 +14960,8 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
         """Whether the model is offered `consult_advisor` and may run it."""
         offered = any(
             tool.name == ADVISOR_TOOL_NAME
-            for group in self._running.core_config.capabilities.tool_groups
+            # Both paths: the Session API path declares these outside core_config.
+            for group in self._running.app_server_tool_groups
             if group.name == VIBE_TOOL_GROUP
             for tool in group.tools
         )
