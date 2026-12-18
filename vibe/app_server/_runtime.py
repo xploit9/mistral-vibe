@@ -14,7 +14,7 @@ from collections.abc import (
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field, replace
 from enum import StrEnum, auto
-from functools import partial
+from functools import cache, partial
 import hashlib
 import json
 from pathlib import Path
@@ -3707,13 +3707,20 @@ class HarnessProcess:
             initial_catalogue_credentials = await resolve_catalogue_credentials(
                 config_orchestrator.config, self.credentials
             )
-            template = await asyncio.to_thread(
-                derive_config,
-                config_orchestrator.config,
-                UnifiedSessionSettings(),
-                catalogue_credentials=initial_catalogue_credentials,
-            )
-            core_config_json = template.core_config.model_dump_json(exclude_none=True)
+
+            # Older Harness releases request this catalogue while compiling scoped hooks.
+            # The default settings have the same tool set as the session's settings.
+            @cache
+            def hook_tool_catalog() -> object:
+                template = derive_config(
+                    config_orchestrator.config,
+                    UnifiedSessionSettings(),
+                    catalogue_credentials=initial_catalogue_credentials,
+                )
+                return tool_catalog_for_config(
+                    template.core_config.model_dump_json(exclude_none=True)
+                )
+
             hooks = await asyncio.to_thread(
                 compile_foreign_hooks,
                 _foreign_hook_definitions(
@@ -3722,7 +3729,7 @@ class HarnessProcess:
                     plugin_hooks=plugin_hooks,
                     session_plugins=plugin_provider.first_bound,
                 ),
-                tool_catalog=lambda: tool_catalog_for_config(core_config_json),
+                tool_catalog=hook_tool_catalog,
             )
             hooks = merge_client_hooks(hooks, session_client_hooks)
             hooks = merge_advisor_nudge_hook(merge_agents_md_hook(hooks))
