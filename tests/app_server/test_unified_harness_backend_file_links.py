@@ -51,6 +51,7 @@ def test_local_desktop_file_guidance_preserves_the_selected_prompt(
 
     assert instructions == "\n\n".join([
         expected_base,
+        *([runtime_module._DELEGATION_INSTRUCTIONS.strip()] if base is None else []),
         runtime_module._DESKTOP_FILE_LINK_INSTRUCTIONS.strip(),
         extra,
     ])

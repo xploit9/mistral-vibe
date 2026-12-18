@@ -102,6 +102,7 @@ from vibe.app_server._admin_config import (
     OrgConfigReportSlot,
     OrgConfigSource,
 )
+from vibe.app_server._advisor import ADVISOR_TOOL_NAME
 from vibe.app_server._config_changes import ConfigChanges
 from vibe.app_server._dispatch import RequestFailure
 from vibe.app_server._effect_output_cap import (
@@ -32557,6 +32558,7 @@ async def test_unified_relocation_preparation_failure_restores_the_host(
         assert cast(Any, host)._host._configured_adapter_config.workspace.cwd == origin
         vibe_tools = cast(Any, host)._host._provided_tool_groups[VIBE_TOOL_GROUP]
         assert vibe_tools.root_only == frozenset((
+            ADVISOR_TOOL_NAME,
             *GOAL_TOOL_NAMES,
             *PROJECT_TOOL_NAMES,
             SET_PR_AUTO_FIX_TOOL_NAME,
@@ -54868,7 +54870,7 @@ async def test_esc_on_a_goal_turn_with_a_queued_prompt_pauses_the_goal(
             started_at=1,
         )
         session = SimpleNamespace(
-            active_turn_id="t-goal", session_id=backend.session_id
+            active_turn_id="t-goal", session_id=backend.session_id, ephemeral=False
         )
         monkeypatch.setattr(backend, "_session", session)
         backend._host_turn_origins["t-goal"] = TurnOrigin.CONTINUATION
