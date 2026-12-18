@@ -661,7 +661,9 @@ class SessionApiPath:  # noqa: PLR0904 - every Session API operation of the adap
             )
         return self._subagents
 
-    async def read(self, params: SessionReadParams) -> SessionReadResponse:
+    async def read(
+        self, params: SessionReadParams, *, wait_for_events: bool = True
+    ) -> SessionReadResponse:
         """Read the root Session through the Session API.
 
         While events are followed, the reply waits until the stream published
@@ -679,8 +681,12 @@ class SessionApiPath:  # noqa: PLR0904 - every Session API operation of the adap
         if (visible := await self._visible_progress()) is not None:
             return self._progress_read(visible, params)
         target_seq = self._next_read_seq()
-        cursor = await self._read_cursor(
-            read.last_event_id, target_seq=target_seq, install_before=install_before
+        cursor = (
+            await self._read_cursor(
+                read.last_event_id, target_seq=target_seq, install_before=install_before
+            )
+            if wait_for_events
+            else adapter._event_id
         )
         if isinstance(cursor, PublicSessionState):
             visible = await self._visible_progress()
@@ -2364,6 +2370,15 @@ class SessionApiPath:  # noqa: PLR0904 - every Session API operation of the adap
     def _callback_opened_at(self, session_id: str, callback_id: str) -> int | None:
         state = self._states.get(session_id)
         return state.callback_opened_at(callback_id) if state is not None else None
+
+    def approval_provenance(self) -> JsonObject | None:
+        if self._gate is None:
+            return None
+        snapshot = self._gate.approval_provenance()
+        if self._adapter._context.sandbox_skills is None:
+            snapshot.filesystem_enforcement = False
+            snapshot.network_enforcement = False
+        return cast(JsonObject, snapshot.model_dump(mode="json"))
 
     def answer_approval(self, callback_id: str, output: ApprovalCallbackOutput) -> bool:
         """Pass the client's answer to the gate; False if it did not ask."""

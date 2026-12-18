@@ -13,7 +13,7 @@ handshake = {
 client_args = CLIENT_ARGS
 request_methods = REQUEST_METHODS
 screen_contains = ("» Waiting — /cd runs after this turn",)
-screen_excludes = ("Moved to", "Slash commands cannot be queued")
+screen_excludes = ("Moved to", "cannot be queued")
 
 timeline: Timeline = [
     "long task\r",

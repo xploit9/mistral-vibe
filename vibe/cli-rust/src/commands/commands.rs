@@ -7,6 +7,7 @@ use crate::skill::Skill;
 /// A config feature a command needs before help and completion offer it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Feature {
+    Advisor,
     PrMonitoring,
     StorageUsage,
 }
@@ -14,6 +15,7 @@ pub enum Feature {
 impl Feature {
     pub fn is_on(self, app: &App) -> bool {
         match self {
+            Self::Advisor => app.model_picker.advisor_model.is_some(),
             Self::PrMonitoring => app.artifacts_modal.enabled,
             Self::StorageUsage => app.storage.enabled,
         }
@@ -95,6 +97,7 @@ const COMMANDS: &[Command] = &[
     cmd(&["/help"], "Show help message", true),
     cmd(&["/config"], "Edit config settings", false),
     cmd(&["/model"], "Select active model", true).after_jobs(),
+    cmd(&["/advisor"], "Select advisor model", false).args("[alias|off]").requires(Feature::Advisor),
     cmd(&["/thinking", "/effort"], "Select thinking level", true).args("[level]").after_jobs(),
     cmd(&["/reload"], "Reload configuration, agent instructions, and skills from disk", false),
     cmd(&["/clear", "/new"], "Start a new conversation. Optionally pass a prompt to seed it.", false).args("[prompt]").drops_queue(),

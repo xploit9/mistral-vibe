@@ -35,6 +35,8 @@ from vibe.core.session.session_index import METADATA_FILENAME
         (RunOutcome.TERMINATED, 3),
         (RunOutcome.LENGTH, 3),
         (RunOutcome.REFUSAL, 3),
+        (RunOutcome.VERIFICATION_FAILED, 3),
+        (RunOutcome.INVALID_RESULT, 3),
         (RunOutcome.ABORTED, 4),
     ],
 )

@@ -8,7 +8,7 @@ from e2e.app_server.scenario import Timeline
 _ESCAPE = "\x1b[27u"
 
 screen_contains = ("config.toml → ERROR",)
-screen_excludes = ("Slash commands cannot be queued",)
+screen_excludes = ("cannot be queued",)
 # Down to ERROR, focus and set the config badge, then apply.
 timeline: Timeline = [
     "first\r",

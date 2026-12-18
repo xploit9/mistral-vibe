@@ -1224,6 +1224,7 @@ class SubagentController:
                         child_session_id=child_id,
                         command=command,
                         child_command_id=f"{action.action_id}:start",
+                        evicted_agent_name=evicted.agent_name if evicted else None,
                     )
                     state.children[request.agent_name] = ChildSessionRecord(
                         agent_name=request.agent_name,
@@ -1253,12 +1254,18 @@ class SubagentController:
             if evicted is not None:
                 await self._unload_evicted_child(evicted)
             output = await self._resume_spawn(action, request, receipt_state)
-            annotations = (
-                self._spawn_annotations(request.agent_name, action.call_id)
+            spawn_meta = (
+                self._spawn_annotation(request.agent_name, action.call_id)
                 if output["type"] == "success"
                 else {}
             )
-            return output, annotations
+            target = receipt_state.target
+            if (
+                isinstance(target, SpawnTarget)
+                and target.evicted_agent_name is not None
+            ):
+                spawn_meta["evictedAgentName"] = target.evicted_agent_name
+            return output, {"mistral.vibe.subagent": spawn_meta} if spawn_meta else {}
 
     async def _unload_evicted_child(self, child: ChildSessionRecord) -> None:
         # Only frees memory: the child is already closed, so the spawn goes on.
@@ -2360,21 +2367,17 @@ class SubagentController:
             _set_receipt_state(state, action_id, receipt_state)
             await self._commit(state)
 
-    def _spawn_annotations(
+    def _spawn_annotation(
         self, agent_name: str, spawn_call_id: str
     ) -> dict[str, JsonValue]:
         child = self._subagents().children[agent_name]
         return {
-            "mistral.vibe.subagent": {
-                "agentName": child.agent_name,
-                "agentType": child.agent_type,
-                "childSessionId": child.child_session_id,
-                "generation": 1,
-                # The model's tool call that spawned the child. Settled spawn
-                # requests are pruned from runtime state, so this is the one
-                # durable link from a child back to its parent's tool call.
-                "spawnCallId": spawn_call_id,
-            }
+            "agentName": child.agent_name,
+            "agentType": child.agent_type,
+            "childSessionId": child.child_session_id,
+            "generation": 1,
+            # Settled spawn requests are pruned, so this links the child to the call.
+            "spawnCallId": spawn_call_id,
         }
 
 

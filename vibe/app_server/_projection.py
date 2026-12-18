@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Literal, NamedTuple
 if TYPE_CHECKING:
     from vibe.core.platform_auth import PlatformCredentialFactory
 
+from vibe.app_server._advisor import advisor_model_alias
 from vibe.app_server._goal_cost import ModelRates
 from vibe.app_server._skill_toggles import SkillToggles
 from vibe.app_server.config import (
@@ -95,6 +96,7 @@ def project_config_view(
     *,
     active_model_pinned: bool = False,
     awaiting_experiment_model: bool = False,
+    advisor_binding_ok: bool = True,
     # Whether the caller's backend can show a blind model a description in
     # place of the pixels. Only the Unified one can, so the legacy projection
     # keeps reporting the active model's own vision.
@@ -122,6 +124,7 @@ def project_config_view(
             missing_api_key=_missing_api_key(config, active_model),
         ),
         active_model_pinned=active_model_pinned,
+        advisor_model=advisor_model_alias(config) if advisor_binding_ok else "",
         images_supported=active_model.supports_images or describable,
         awaiting_experiment_model=awaiting_experiment_model,
         # The configured default, never the active model: clients render it as

@@ -8,10 +8,13 @@ use serde_json::{json, Value};
 use tokio::time::Instant;
 
 use super::drive::RunState;
+use super::structured;
 use super::subagents::read_subagents;
+use crate::headless_history::read_history;
 use crate::headless_run::StopRequests;
 use crate::run_export::{
-    RunError, RunOutcome, RunReport, RunResult, RunUsage, RunWarning, TurnStop,
+    ApprovalPolicy, ApprovalProvenance, ApprovalSource, RunError, RunOutcome, RunReport, RunResult,
+    RunUsage, RunWarning, TurnStop,
 };
 use crate::server::{method, ConfigIssue, RuntimeReadParams, RuntimeSnapshot};
 
@@ -28,9 +31,19 @@ pub(super) async fn build_report(
     stop_reason: Option<TurnStop>,
     error: Option<RunError>,
     final_response: Option<String>,
+    output_schema: Option<&Value>,
     grace_ends: Instant,
 ) -> RunReport {
-    let (client, session_id, config, usage_baseline, run_warnings) = {
+    let (
+        client,
+        session_id,
+        config,
+        usage_baseline,
+        run_warnings,
+        workspace_dir,
+        turn_id,
+        collect_approval,
+    ) = {
         let state = state.lock().unwrap();
         (
             state.client.clone(),
@@ -38,6 +51,9 @@ pub(super) async fn build_report(
             state.config.clone(),
             state.usage_baseline.clone(),
             state.warnings.clone(),
+            state.workspace_dir.clone(),
+            state.turn_id.clone(),
+            state.collect_approval_provenance,
         )
     };
 
@@ -48,6 +64,8 @@ pub(super) async fn build_report(
     let mut warnings = None;
     let mut rt_config = None;
     let mut subagents = Vec::new();
+    let mut approval_provenance = None;
+    let mut validation = None;
     if let (Some(client), Some(session_id)) = (client, session_id.clone()) {
         // Read runtime for final stats and session log path.
         let runtime_params = RuntimeReadParams {
@@ -79,12 +97,49 @@ pub(super) async fn build_report(
             steps = stats.model_calls;
             warnings = runtime_warnings(snapshot.issues);
             rt_config = rt.get("config").cloned();
+            approval_provenance = rt
+                .get("approvalProvenance")
+                .cloned()
+                .and_then(|provenance| serde_json::from_value(provenance).ok());
+            if collect_approval && approval_provenance.is_none() {
+                if let (Some(turn_id), Some(policy)) = (
+                    turn_id.as_deref(),
+                    rt.pointer("/runtime/activeApprovalPolicy/name")
+                        .and_then(Value::as_str),
+                ) {
+                    if let Ok(Ok(history)) =
+                        tokio::time::timeout_at(grace_ends, read_history(&client, &session_id))
+                            .await
+                    {
+                        approval_provenance = journal_approvals(&history, turn_id, policy);
+                        if rt["sandboxed"].as_bool() == Some(false) {
+                            if let Some(snapshot) = &mut approval_provenance {
+                                snapshot.filesystem_enforcement = Some(false);
+                                snapshot.network_enforcement = Some(false);
+                            }
+                        }
+                    }
+                }
+            }
             usage = Some(run_usage.clone());
             cost_usd = Some(cost);
         }
 
         // Read while the session is live: stopping it closes its subagents.
         subagents = read_subagents(&client, &session_id, grace_ends).await;
+
+        if outcome == RunOutcome::Finished {
+            if let Some(schema) = output_schema {
+                validation = Some(
+                    tokio::time::timeout_at(
+                        grace_ends,
+                        structured::validate_response(&client, schema, final_response.as_deref()),
+                    )
+                    .await
+                    .unwrap_or_else(|_| Err(structured::validation_unavailable())),
+                );
+            }
+        }
 
         // Stop the session (persistence boundary), within the grace.
         let _ = tokio::time::timeout_at(
@@ -109,6 +164,17 @@ pub(super) async fn build_report(
         None => (outcome, error),
     };
     let outcome = final_outcome(outcome, &error, stop);
+    let (outcome, error, structured_result) = match (outcome, output_schema, validation) {
+        (RunOutcome::Finished, Some(_), Some(Ok(result))) => (outcome, error, Some(result)),
+        (RunOutcome::Finished, Some(_), validation) => {
+            let (outcome, error) = match validation {
+                Some(Err(failure)) => failure,
+                _ => structured::validation_unavailable(),
+            };
+            (outcome, Some(error), None)
+        }
+        _ => (outcome, error, None),
+    };
 
     RunReport {
         result: RunResult {
@@ -125,7 +191,45 @@ pub(super) async fn build_report(
         final_response,
         session_dir,
         subagents,
+        approval_provenance,
+        workspace_dir,
+        structured_result,
     }
+}
+
+fn journal_approvals(history: &Value, turn_id: &str, policy: &str) -> Option<ApprovalProvenance> {
+    let policy_at_snapshot = match policy {
+        "ask" => ApprovalPolicy::Ask,
+        "accept-edits" => ApprovalPolicy::AcceptEdits,
+        "smart-approve" => ApprovalPolicy::Smart,
+        "auto-approve" => ApprovalPolicy::Bypass,
+        _ => return None,
+    };
+    let mut result = ApprovalProvenance {
+        policy_at_snapshot,
+        execute: Default::default(),
+        skip: Default::default(),
+        filesystem_enforcement: None,
+        network_enforcement: None,
+    };
+    for entry in history
+        .as_array()?
+        .iter()
+        .filter(|entry| entry["type"] == "effect" && entry["turnId"] == turn_id)
+    {
+        let state = &entry["state"];
+        let Ok(source) = serde_json::from_value::<ApprovalSource>(state["approvalSource"].clone())
+        else {
+            continue;
+        };
+        let counts = match state["decision"].as_str() {
+            Some("execute") => &mut result.execute,
+            Some("skip") => &mut result.skip,
+            _ => continue,
+        };
+        *counts.entry(source).or_default() += 1;
+    }
+    Some(result)
 }
 
 /// The report's outcome: the client-owned turn limit wins over a turn that

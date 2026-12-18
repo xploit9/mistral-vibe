@@ -1,17 +1,56 @@
-//! Output formatting for headless mode (text, json, streaming).
+//! Output formatting for headless mode.
 
 use std::collections::HashMap;
 use std::io::{self, Write};
 
 use anyhow::{bail, Result};
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::cli::OutputFormat;
-use crate::run_export::RunWarning;
+use crate::run_export::{RunOutcome, RunWarning, TurnStop};
 use crate::server::{is_discarded_draft, HistoryEntry};
 use crate::transcript::apply_json_patch;
 
 const MAX_TRACKED_ENTRIES: usize = 512;
+
+#[derive(Serialize)]
+#[serde(tag = "event")]
+pub(crate) enum LifecycleEvent<'a> {
+    #[serde(rename = "run.started")]
+    RunStarted,
+    #[serde(rename = "session.ready")]
+    SessionReady { session_id: &'a str },
+    #[serde(rename = "turn.started")]
+    TurnStarted {
+        session_id: &'a str,
+        turn_id: &'a str,
+    },
+    #[serde(rename = "run.finished")]
+    RunFinished {
+        session_id: Option<&'a str>,
+        outcome: RunOutcome,
+        stop_reason: Option<TurnStop>,
+        exit_code: u8,
+    },
+}
+
+pub(crate) fn emit_lifecycle(format: &OutputFormat, event: LifecycleEvent<'_>) -> io::Result<()> {
+    if *format != OutputFormat::Events {
+        return Ok(());
+    }
+    #[derive(Serialize)]
+    struct Envelope<'a> {
+        schema_version: u8,
+        #[serde(flatten)]
+        payload: LifecycleEvent<'a>,
+    }
+    let line = serde_json::to_string(&Envelope {
+        schema_version: 1,
+        payload: event,
+    })?;
+    write_line(&line)
+}
 
 /// Headless output formatter.
 pub struct Output {
@@ -89,7 +128,7 @@ impl Output {
         answer: Option<&str>,
     ) -> io::Result<Option<String>> {
         match self.format {
-            OutputFormat::Streaming => Ok(None),
+            OutputFormat::Streaming | OutputFormat::Events => Ok(None),
             OutputFormat::Json if history.is_array() => {
                 let json = serde_json::to_string_pretty(&history).unwrap_or_default();
                 write_line(&json).map(|()| None)

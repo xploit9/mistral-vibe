@@ -24,7 +24,7 @@ on_request = {
 }
 
 screen_contains = ("Here is the full answer.", "second")
-screen_excludes = ("Slash commands cannot be queued", "Let me che")
+screen_excludes = ("cannot be queued", "Let me che")
 
 timeline: Timeline = [
     "first\r",

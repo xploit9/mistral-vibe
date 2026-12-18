@@ -714,6 +714,27 @@ async def test_a_user_defined_model_under_the_built_in_name_is_kept(
 
 
 @pytest.mark.asyncio
+async def test_a_catalog_alias_that_is_another_catalog_model_s_id_is_quiet(
+    config_dir: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The catalog lists ``zai-glm-5-3-flash`` as its own model and as an alias of
+    ``zai-glm-5-3-flash-vibe-free``: the name keeps its model, with no warning.
+    """
+    flash, free = f"{_GLM}-flash", f"{_GLM}-flash-vibe-free"
+    with caplog.at_level(logging.WARNING):
+        config = await _config(
+            _catalog(_entry(flash), _entry(free, aliases=[flash])),
+            config_dir=config_dir,
+            active_model=flash,
+            models=[{"alias": flash, "thinking": "max"}],
+        )
+
+    assert config.active_model == flash
+    assert config.models[flash].name == flash
+    assert "is ignored" not in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_an_empty_catalog_keeps_the_built_in_default() -> None:
     # Every entry dropped (no function calling): no catalog model is available,
     # so the built-in default stays.

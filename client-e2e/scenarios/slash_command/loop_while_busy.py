@@ -30,8 +30,4 @@ screen_contains = (
     "/loop cancel",
     "/loop 90s check build status",
 )
-screen_excludes = (
-    "Slash commands cannot be queued",
-    "No scheduled loops.",
-    "not implemented",
-)
+screen_excludes = ("cannot be queued", "No scheduled loops.", "not implemented")

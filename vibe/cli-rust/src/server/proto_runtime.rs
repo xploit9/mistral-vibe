@@ -1,6 +1,6 @@
 //! Typed views of `RuntimeSnapshot` and `ConfigView` (app-server `protocol.py`, `config.py`).
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 use super::{AgentSummary, ApprovalPolicySummary, SessionStats};
@@ -51,12 +51,20 @@ fn yes() -> bool {
     true
 }
 
+fn advisor_alias<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let value = Value::deserialize(d)?;
+    Ok(value.as_str().map(str::to_owned))
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfigView {
     pub active_model: Option<ModelView>,
     #[serde(default)]
     pub active_model_pinned: bool,
+    /// Absent on older servers, empty when no advisor is configured.
+    #[serde(default, deserialize_with = "advisor_alias")]
+    pub advisor_model: Option<String>,
     pub images_supported: Option<bool>,
     #[serde(default)]
     pub default_model_alias: String,

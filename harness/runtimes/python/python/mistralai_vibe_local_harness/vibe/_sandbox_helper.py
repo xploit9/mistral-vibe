@@ -106,6 +106,8 @@ _EDIT_HINT_MIN_SIMILARITY = 0.6
 # characters it is skipped, so a miss in a huge file still fails fast.
 _EDIT_HINT_MAX_SCANNED_CHARS = 2_000_000
 _REREAD_HINT = "read the file again and copy old_string exactly"
+_EDIT_MISSING_PREFIX = "old_string not found in "
+_EDIT_AMBIGUOUS_PREFIX = "old_string is not unique; "
 _EDIT_HINT_RERANKED_WINDOWS = 5
 _EDIT_HINT_PIECE_CHARS = 3
 _EDIT_HINT_SHIFTED_LINE_WEIGHT = 0.9
@@ -592,10 +594,10 @@ def _not_found_message(text: str, old_str: str, path: Path) -> str:
     # split into lines or normalized, so a failed edit on a huge file makes no
     # copies of it.
     if len(text) + len(old_str) > _EDIT_HINT_MAX_SCANNED_CHARS:
-        return f"old_string not found in {path}; {_REREAD_HINT}"
+        return f"{_EDIT_MISSING_PREFIX}{path}; {_REREAD_HINT}"
     # Lines end at "\n" only, as in the edit previews and match line numbers.
     hint, _ = _missing_old_str_hint(_lf_lines(text), _lf_lines(old_str) or [""])
-    return f"old_string not found in {path}; {hint}"
+    return f"{_EDIT_MISSING_PREFIX}{path}; {hint}"
 
 
 def _lf_lines(text: str) -> list[str]:
@@ -610,10 +612,21 @@ def _not_unique_message(text: str, old_str: str, path: Path, matches: int) -> st
     if matches > len(starts):
         lines += f" and {matches - len(starts)} more"
     return (
-        f"old_string is not unique; found {matches} matches in {path} "
+        f"{_EDIT_AMBIGUOUS_PREFIX}found {matches} matches in {path} "
         f"at lines {lines}. Add surrounding lines to old_string to pick one, or set "
         "replace_all to replace every match"
     )
+
+
+def edit_failure_kind(
+    message: str,
+) -> Literal["missing_match", "ambiguous_match"] | None:
+    # The sandbox helper transports failures as strings.
+    if message.startswith(_EDIT_MISSING_PREFIX):
+        return "missing_match"
+    if message.startswith(_EDIT_AMBIGUOUS_PREFIX):
+        return "ambiguous_match"
+    return None
 
 
 def _missing_old_str_hint(

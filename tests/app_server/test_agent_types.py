@@ -5,9 +5,11 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 import pytest
 
+from mistralai_vibe_local_harness.vibe._subagents import MAX_DECLARED_AGENT_TYPES
 from tests.conftest import ConfigBuilder, OrchestratorLoader
 from vibe.agents import AgentSafety, AgentType
 from vibe.app_server._agent_types import (
+    BUILTIN_OWNER,
     WORKSPACE_OWNER,
     AgentToolCatalogue,
     AgentTypeRejection,
@@ -15,6 +17,7 @@ from vibe.app_server._agent_types import (
     _route_authority,
     agent_file_issues,
     resolve_agent_types,
+    session_agent_type_sources,
     workspace_agent_rejections,
     workspace_agent_types,
 )
@@ -165,7 +168,42 @@ def test_the_builtin_explore_subagent_is_advertised_read_only(
     assert resolved.issues == ()
 
 
-def test_an_agent_file_that_shadows_explore_is_advertised(
+@pytest.mark.parametrize("crowded", ["reserved", "full"])
+def test_the_advisor_source_yields_silently_when_crowded(
+    tmp_path: Path, manager_for: ManagerFor, crowded: str
+) -> None:
+    """*Prepare*: An advisor model is configured beside a project subagent.
+    *Do*: Resolve the session's agent types, then again with its name reserved
+    or the catalogue full.
+    *Assert*: The advisor is bound from its built-in source, and when crowded it
+    steps aside without a rejection that would reach the model.
+    """
+    from vibe.app_server._advisor import advisor_profile
+
+    _write_agent(tmp_path, "reviewer", REVIEWER)
+    advisor = advisor_profile(
+        VibeConfigSchema(
+            active_model="mistral-medium-3.5", advisor_model="mistral-large-4-0"
+        )
+    )
+    assert advisor is not None
+    sources = session_agent_type_sources(manager_for(tmp_path), advisor=advisor)
+    assert [(s.name, s.owner) for s in sources][-1] == (advisor.name, BUILTIN_OWNER)
+    assert advisor.name in {
+        d.name for d in resolve_agent_types(sources, _tools()).definitions
+    }
+
+    reserved = (
+        frozenset({advisor.name})
+        if crowded == "reserved"
+        else frozenset(f"plugin-{i}" for i in range(MAX_DECLARED_AGENT_TYPES - 1))
+    )
+    resolved = resolve_agent_types(sources, _tools(), reserved=reserved)
+    assert [d.name for d in resolved.definitions] == ["reviewer"]
+    assert resolved.issues == ()
+
+
+def test_an_invalid_explore_override_keeps_its_rejection(
     tmp_path: Path, manager_for: ManagerFor
 ) -> None:
     """*Prepare*: A project defines its own ``explore.toml``.

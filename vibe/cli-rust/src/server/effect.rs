@@ -168,6 +168,11 @@ impl EffectEntry {
         self.tool_name() == Some("subagent.wait")
     }
 
+    /// A `consult_advisor` call: it shows as its own row, not inside a tool group.
+    pub fn is_advisor(&self) -> bool {
+        self.tool_name() == Some("vibe.consult_advisor")
+    }
+
     /// The state carries a settled verdict.
     pub fn is_terminal(&self) -> bool {
         matches!(

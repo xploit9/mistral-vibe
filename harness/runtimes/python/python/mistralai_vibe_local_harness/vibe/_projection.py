@@ -2210,6 +2210,16 @@ def _completed_effect_entry(
         message = _settled_message(existing) or f"{title} completed"
         output = serialized
         display: JsonObject = {"success": True, "message": message}
+        if (
+            isinstance(observation.call, RustRuntimeBuiltinToolCall)
+            and observation.call.name == "agents.spawn"
+            and isinstance(
+                subagent := (result.meta or {}).get("mistral.vibe.subagent"), dict
+            )
+            and isinstance(evicted := subagent.get("evictedAgentName"), str)
+            and evicted
+        ):
+            display["warnings"] = [f"Closed {evicted} to make room."]
         note = _approval_note(result)
         if note is not None:
             display["approvalNote"] = note

@@ -1,0 +1,106 @@
+[
+ {
+  "method": "config/write",
+  "params": {
+   "ops": [
+    {
+     "op": "set",
+     "path": "/advisor_model",
+     "targetLayer": null,
+     "value": "mistral-medium-3.5"
+    },
+    {
+     "op": "set",
+     "path": "/advisor_model",
+     "targetLayer": "overrides",
+     "value": "mistral-medium-3.5"
+    }
+   ],
+   "reason": "app-server advisor update",
+   "reloadRuntime": false,
+   "sessionId": "00000000-0000-4000-8000-000000000001"
+  }
+ },
+ {
+  "method": "config/write",
+  "params": {
+   "ops": [
+    {
+     "op": "set",
+     "path": "/advisor_model",
+     "targetLayer": "overrides",
+     "value": ""
+    }
+   ],
+   "reason": "app-server advisor update",
+   "reloadRuntime": false,
+   "sessionId": "00000000-0000-4000-8000-000000000001"
+  }
+ },
+ {
+  "method": "config/write",
+  "params": {
+   "ops": [
+    {
+     "op": "set",
+     "path": "/advisor_model",
+     "targetLayer": null,
+     "value": "devstral-small"
+    },
+    {
+     "op": "set",
+     "path": "/advisor_model",
+     "targetLayer": "overrides",
+     "value": "devstral-small"
+    }
+   ],
+   "reason": "app-server advisor update",
+   "reloadRuntime": false,
+   "sessionId": "00000000-0000-4000-8000-000000000001"
+  }
+ },
+ {
+  "method": "config/write",
+  "params": {
+   "ops": [
+    {
+     "op": "set",
+     "path": "/advisor_model",
+     "targetLayer": null,
+     "value": ""
+    },
+    {
+     "op": "set",
+     "path": "/advisor_model",
+     "targetLayer": "overrides",
+     "value": ""
+    }
+   ],
+   "reason": "app-server advisor update",
+   "reloadRuntime": false,
+   "sessionId": "00000000-0000-4000-8000-000000000001"
+  }
+ },
+ {
+  "method": "config/write",
+  "params": {
+   "ops": [
+    {
+     "op": "set",
+     "path": "/advisor_model",
+     "targetLayer": null,
+     "value": "mistral-medium-3.5"
+    },
+    {
+     "op": "set",
+     "path": "/advisor_model",
+     "targetLayer": "overrides",
+     "value": "mistral-medium-3.5"
+    }
+   ],
+   "reason": "app-server advisor update",
+   "reloadRuntime": false,
+   "sessionId": "00000000-0000-4000-8000-000000000001"
+  }
+ }
+]

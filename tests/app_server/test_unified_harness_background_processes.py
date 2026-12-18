@@ -470,6 +470,57 @@ async def test_vibe_host_shutdown_stops_a_running_background_process(
     ]
 
 
+@pytest.mark.asyncio
+async def test_a_wait_past_the_cap_is_cut_to_it_not_refused(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    shell_profile: _ShellProfile,
+    process_services: ProcessServices,
+) -> None:
+    """*Prepare*: A Vibe Unified Session that may start background processes.
+    *Do*: Start a short command and read it with a two-minute waitMs, over the 30 s cap.
+    *Assert*: The reads return the command's output instead of invalid arguments.
+    """
+    # Prepare
+    scripted = _ScriptedCompletion()
+    monkeypatch.setattr(
+        "mistralai_vibe_local_harness.vibe._local_actions.execute_completion", scripted
+    )
+    host, _ = await _process_host(
+        tmp_path, auto_approve=True, process_services=process_services
+    )
+    backend = (await host.start(_start_params(tmp_path, auto_approve=True))).backend
+    command = "Write-Output waited" if shell_profile == "powershell" else "echo waited"
+
+    # Do
+    await _run_turn(
+        backend,
+        scripted,
+        "wait for it",
+        f"""
+async function main() {{
+  const started = await tools.process.start({{command: {json.dumps(command)}}});
+  let page = await tools.process.output({{processId: started.processId, waitMs: 120000}});
+  let seen = page.output;
+  while (page.status === "running") {{
+    page = await tools.process.output({{
+      processId: started.processId, cursor: page.nextCursor, waitMs: 120000
+    }});
+    seen += page.output;
+  }}
+  return seen;
+}}
+""",
+    )
+
+    # Assert
+    model_input = _model_input_text(scripted.final_inputs[-1])
+    assert "invalid_arguments" not in model_input
+    assert "waited" in model_input
+    await backend.shutdown()
+    await host.shutdown()
+
+
 async def _process_host(
     tmp_path: Path, *, auto_approve: bool, process_services: ProcessServices
 ) -> tuple[SessionBackendHost, Path]:

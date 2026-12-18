@@ -71,24 +71,28 @@ fn owned() -> MutexGuard<'static, bool> {
     OWNED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Turn VT input off, as crossterm reads Win32 key records; true when it was on.
-pub fn disable_vt_input() -> bool {
-    let mut owned = owned();
-    *owned = true;
-    set_console_input_flag(ENABLE_VIRTUAL_TERMINAL_INPUT, false)
+fn use_vt_input() -> bool {
+    std::env::var_os("ORCA_TERMINAL_HANDLE").is_some_and(|handle| !handle.is_empty())
 }
 
-/// Stop keeping VT input off, turning it back on when `disable_vt_input` found it on.
-pub fn restore_vt_input(was_on: bool) {
+/// Preserve bracketed-paste boundaries in Orca's Windows terminals.
+pub fn configure_vt_input() -> bool {
+    let mut owned = owned();
+    *owned = true;
+    set_console_input_flag(ENABLE_VIRTUAL_TERMINAL_INPUT, use_vt_input())
+}
+
+/// Restore the input mode that the caller had before the TUI took over.
+pub fn restore_vt_input(changed: bool) {
     let mut owned = owned();
     *owned = false;
-    if was_on {
-        set_console_input_flag(ENABLE_VIRTUAL_TERMINAL_INPUT, true);
+    if changed {
+        set_console_input_flag(ENABLE_VIRTUAL_TERMINAL_INPUT, !use_vt_input());
     }
 }
 
-/// Turn VT input back off when another process on the console turned it on mid-session.
-pub fn keep_key_records() {
+/// Preserve the TUI's input mode if another process changes the shared console.
+pub fn keep_input_mode() {
     thread_local! {
         static INPUT: Option<File> = console_input();
     }
@@ -98,7 +102,11 @@ pub fn keep_key_records() {
     }
     INPUT.with(|input| {
         if let Some(input) = input {
-            set_input_flag(input.as_raw_handle(), ENABLE_VIRTUAL_TERMINAL_INPUT, false);
+            set_input_flag(
+                input.as_raw_handle(),
+                ENABLE_VIRTUAL_TERMINAL_INPUT,
+                use_vt_input(),
+            );
         }
     });
 }

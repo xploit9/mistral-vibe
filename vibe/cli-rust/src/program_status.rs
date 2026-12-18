@@ -159,8 +159,12 @@ pub fn encode_report(state: ProgramState, msg: &str) -> String {
         ProgramState::Blocked(BlockedKind::Permission) => "blocked:kind=permission",
         ProgramState::Blocked(BlockedKind::Question) => "blocked:kind=question",
     };
-    let mut report = format!("\x1b]7501;state={name}");
-    report.push_str(":app=vibe");
+    let app = if cfg!(windows) {
+        "mistral-vibe"
+    } else {
+        "vibe"
+    };
+    let mut report = format!("\x1b]7501;state={name}:app={app}");
     let msg = sanitize_message(msg);
     if !msg.is_empty() {
         report.push_str(":msg=");

@@ -1,6 +1,6 @@
-//! `/model` picker bottom-app: a bordered box with a title, the `/` search row,
-//! the option list (a leading Default row with a `(currently …)` hint, `›` on
-//! the current choice, no live preview), a note on a locked row, and a hint.
+//! Shared `/model` and `/advisor` picker bottom-app: a bordered box with a title, the `/` search row,
+//! the option list (a leading Default or Off row, `›` on the current choice, no live preview), a note
+//! on a locked row, and a hint.
 
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -11,7 +11,7 @@ use super::theme::{self, on_bg};
 use super::{hint_line, list_cursor, popup_box, scrollbar, search_field};
 use crate::app::App;
 use crate::hints::{self, action, key, Hint};
-use crate::model_picker::{self, Row};
+use crate::model_picker::{self, Mode, Row};
 use crate::mouse::MouseTarget;
 use crate::search_field as search_model;
 use crate::utils::text::wrap_hard;
@@ -36,8 +36,6 @@ const UPGRADE_HINTS: &[Hint] = &[
 
 /// Footer hints on a locked row without the link: nothing to do on it.
 const LOCKED_HINTS: &[Hint] = &[hints::NAVIGATE, hints::SEARCH, hints::CANCEL];
-
-const TITLE: &str = "Select Model";
 
 /// Rows around the options: 2 borders, title, search, blank, margin-top, help.
 const CHROME: u16 = 7;
@@ -78,7 +76,11 @@ fn draw_box(app: &mut App, f: &mut Frame, area: Rect, rows: &[Row], notes: &[Str
         return;
     }
     popup_box::frame(f, area, on_bg::border());
-    let title_end = popup_box::title(f, area, TITLE);
+    let title = match app.model_picker.mode {
+        Mode::Model => "Select Model",
+        Mode::Advisor => "Select Advisor Model",
+    };
+    let title_end = popup_box::title(f, area, title);
     let (bx, by, w, h) = (area.x, area.y, area.width, area.height);
     if app.model_picker.checks_in_flight > 0 {
         let style = on_bg::muted();
@@ -203,11 +205,13 @@ fn draw_option(app: &App, f: &mut Frame, area: Rect, row: Row, marks: Marks) {
             f.buffer_mut().set_string(x + 2, y, label, dim);
         }
         Row::Default => {
-            let label = model_picker::DEFAULT_LABEL;
+            let label = app.model_picker.mode.default_label();
             f.buffer_mut().set_string(x + 2, y, label, name_style);
-            let hint = format!("  (currently {})", app.model_picker.default_display_name);
-            let hint_x = x + 2 + label.chars().count() as u16;
-            f.buffer_mut().set_string(hint_x, y, hint, dim);
+            if app.model_picker.mode == Mode::Model {
+                let hint = format!("  (currently {})", app.model_picker.default_display_name);
+                let hint_x = x + 2 + label.chars().count() as u16;
+                f.buffer_mut().set_string(hint_x, y, hint, dim);
+            }
         }
         Row::Model(m) => {
             let model = &app.model_picker.models[m];

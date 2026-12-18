@@ -131,21 +131,26 @@ pub(super) async fn run_turn_loop(
                     };
                 }
                 let stop_reason = turn_stop_from_turn(&turn);
-                let answer = turn.answer();
-                let final_response =
-                    match finalize_output(client, session_id, Some(turn_id), answer, output, state)
-                        .await
-                    {
-                        Ok(response) => response,
-                        // The run cannot deliver its result, so it is an
-                        // infrastructure failure.
-                        Err(message) => {
-                            return TurnEnd::Failed {
-                                code: None,
-                                message,
-                            };
-                        }
-                    };
+                let final_response = match finalize_output(
+                    client,
+                    session_id,
+                    Some(turn_id),
+                    Some(&turn),
+                    output,
+                    state,
+                )
+                .await
+                {
+                    Ok(response) => response,
+                    // The run cannot deliver its result, so it is an
+                    // infrastructure failure.
+                    Err(message) => {
+                        return TurnEnd::Failed {
+                            code: None,
+                            message,
+                        };
+                    }
+                };
                 return TurnEnd::Completed {
                     budget_outcome,
                     stop_reason,
@@ -178,21 +183,35 @@ pub(super) async fn finalize_output(
     client: &Arc<Client>,
     session_id: &str,
     turn_id: Option<&str>,
-    answer: Option<&str>,
+    turn: Option<&PublicTurn>,
     output: &Output,
     state: &Mutex<RunState>,
 ) -> Result<Option<String>, String> {
     let format = output.format();
+    let capture_model_answer = turn.is_some() && state.lock().unwrap().capture_model_answer;
     // Streaming delivered its result as entries arrived, so it never reads
     // the history: a `history/list` failure would fail a run that already
     // delivered its result.
-    if matches!(format, OutputFormat::Streaming) {
+    if format == OutputFormat::Streaming && !capture_model_answer {
         return Ok(None);
     }
     let entries = read_reported_history(client, session_id, turn_id, &format, state).await?;
-    output
-        .finalize(entries, turn_id, answer)
-        .map_err(|error| format!("write final output: {error}"))
+    let model_answer = turn
+        .filter(|_| capture_model_answer)
+        .filter(|turn| turn.hook_answer().is_none())
+        .and_then(|turn| {
+            turn.final_answer
+                .clone()
+                .or_else(|| super::structured::committed_answer(&entries, turn_id))
+        });
+    let written = output
+        .finalize(entries, turn_id, turn.and_then(PublicTurn::answer))
+        .map_err(|error| format!("write final output: {error}"))?;
+    Ok(if capture_model_answer {
+        model_answer
+    } else {
+        written
+    })
 }
 
 /// Read the session history and report the turn's denied tool calls.

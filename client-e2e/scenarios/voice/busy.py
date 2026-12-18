@@ -14,7 +14,7 @@ handshake = {
     },
 }
 screen_contains = ("Voice mode enabled.",)
-screen_excludes = ("Slash commands cannot be queued", "not implemented")
+screen_excludes = ("cannot be queued", "not implemented")
 timeline: Timeline = [
     "first\r",
     turn_started(),

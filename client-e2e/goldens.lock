@@ -175,6 +175,14 @@ context/ctrl_x_over_context 92418a263362
 
 context/rail_chip_over_context bbb58e6033d0
 
+conversation/advisor_interrupted c774d4977819
+
+conversation/advisor_recovery c774d4977819
+
+conversation/advisor_seeking_wisdom c774d4977819
+
+conversation/advisor_sought_wisdom c774d4977819
+
 conversation/approval_hides_interrupt_hint c774d4977819
 
 conversation/ask_user_question c774d4977819
@@ -349,6 +357,8 @@ conversation/interrupt_marker_after_live_snapshot d94e6a75cdcb
 
 conversation/loader_stays_when_scrolled 33e8bce4c43c
 
+conversation/mid_turn_advisor c774d4977819
+
 conversation/multi_turn 825822314324
 
 conversation/overlapping_approval_question a241dbdd05f0
@@ -382,6 +392,8 @@ conversation/subagent_all_ready_main_quiet c774d4977819
 conversation/subagent_child_history c774d4977819
 
 conversation/subagent_completed_result 38bb28150fcf
+
+conversation/subagent_eviction c774d4977819
 
 conversation/subagent_failed_result 7867702071c2
 
@@ -1223,6 +1235,10 @@ mcp/mcp_wheel_scroll 2a3c3da62272
 
 mcp/mcp_wrap_scroll 2e04888dbae2
 
+model/advisor_picker 5cba81855b4d
+
+model/advisor_while_busy c774d4977819
+
 model/model c5d405d66955
 
 model/model_border 694e55c4937d
@@ -1256,6 +1272,8 @@ model/model_chain_cancel 5e6dfc3fda57
 model/model_click 41670c587c72
 
 model/model_default_unpins 8b70c02fbe58
+
+model/model_duplicate_names 2a93de8b9081
 
 model/model_enforced 5f0992069a8d
 

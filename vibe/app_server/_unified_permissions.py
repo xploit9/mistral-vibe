@@ -47,6 +47,7 @@ from mistralai_vibe_local_harness.vibe._permissions import (
     PermissionOutcome,
     exact_call_key,
 )
+from vibe.app_server._advisor import ADVISOR_TOOL_NAME
 from vibe.app_server._approval_permissions import (
     escaped_subject,
     grants_every_workspace_edit,
@@ -154,6 +155,7 @@ _SHELL_TOOL_SOURCES = frozenset({"bash", "powershell", "git_bash"})
 # nothing. Marking seen, renaming and pinning only update session metadata. These tools
 # are allowed by default; explicit per-tool permissions still take precedence.
 _ALLOWED_BY_DEFAULT = frozenset({
+    ADVISOR_TOOL_NAME,
     ATTACH_PULL_REQUEST_TOOL_NAME,
     CRON_TOOL_NAME,
     DETACH_PULL_REQUEST_TOOL_NAME,

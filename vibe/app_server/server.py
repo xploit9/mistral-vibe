@@ -241,6 +241,7 @@ from vibe.app_server._storage_usage import (
     StorageUsageService,
     touch_stale_marker,
 )
+from vibe.app_server._structured_result import dispatch_run_output_validation
 from vibe.app_server._termination import InputEndingTransport
 from vibe.app_server._turns_in_flight import (
     ProcessView,
@@ -2093,6 +2094,8 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
             return DispatchResult(preview_loop(raw_params))
         if method == "events/read":
             return self._events_read(raw_params)
+        if method == "run/validateOutput":
+            return await dispatch_run_output_validation(raw_params)
         if method == "session/view":
             return self._view(raw_params)
         if method in {"session/leftTurns/read", "session/leftTurns/interrupt"}:

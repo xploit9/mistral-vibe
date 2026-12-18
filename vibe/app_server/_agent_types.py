@@ -7,7 +7,8 @@ from the same source, under the same filter.
 
 Three sources reach this module: the agents a plugin ships, the agents a user
 or a project wrote under an agents directory, and the subagents Vibe itself
-ships, which have no file. They differ only in who owns them, which the
+ships, which have no file (the advisor's profile joins them, with its file,
+when an advisor is configured). They differ only in who owns them, which the
 authority digest records so a child admitted under one owner's definition is not
 mistaken for a child admitted under another's.
 """
@@ -216,6 +217,34 @@ def workspace_agent_types(agents: AgentManager) -> tuple[AgentTypeSource, ...]:
     return (*sources, *builtins)
 
 
+def session_agent_type_sources(
+    agents: AgentManager, *, advisor: AgentProfile | None = None
+) -> tuple[AgentTypeSource, ...]:
+    """``workspace_agent_types``, then the advisor's profile when one is configured."""
+    sources = workspace_agent_types(agents)
+    if advisor is None or advisor.source_path is None:
+        return sources
+    failed = {failure.name for failure in agents.load_failures}
+    # An agent file of the same name wins, and a broken one keeps its discovery
+    # error instead of silently falling back.
+    if (
+        advisor.name in failed
+        or agents.available_agents.get(advisor.name, advisor) is not advisor
+    ):
+        return sources
+    path = advisor.source_path
+    return (
+        *sources,
+        AgentTypeSource(
+            name=advisor.name,
+            profile=advisor,
+            path=path,
+            owner=BUILTIN_OWNER,
+            source_name=path.name,
+        ),
+    )
+
+
 def workspace_agent_rejections(agents: AgentManager) -> tuple[AgentTypeRejection, ...]:
     """The agent files discovery could not load at all.
 
@@ -259,7 +288,8 @@ def resolve_agent_types(
     come from one owner and the child would run on the other owner's profile and
     ceiling, and Core validates agent types for the whole configuration, so a
     duplicate can invalidate every other agent rather than just these two. A
-    source that lands on a reserved name is dropped and reported.
+    conflicting source is dropped and reported; the advisor's profile instead
+    yields silently to a reserved name or a full catalogue.
     """
     definitions: list[RustAgentTypeDefinition] = []
     profiles: list[DeclaredAgentTypeProfile] = []
@@ -267,7 +297,19 @@ def resolve_agent_types(
     permission_resolvers: dict[str, PermissionResolver] = {}
 
     for source in sources:
-        if source.name in reserved:
+        # The advisor's profile, the one built-in with a file, yields to a
+        # reserved name or a full catalogue instead of being reported.
+        if source.owner == BUILTIN_OWNER and source.path is not None:
+            from mistralai_vibe_local_harness.vibe._subagents import (
+                MAX_DECLARED_AGENT_TYPES,
+            )
+
+            if (
+                source.name in reserved
+                or len(definitions) + len(reserved) >= MAX_DECLARED_AGENT_TYPES
+            ):
+                continue
+        elif source.name in reserved:
             report.reject(source, "an installed plugin already declares that name")
             continue
         accepted, instructions = _accepted_instructions(source, report)
@@ -510,6 +552,7 @@ __all__ = [
     "agent_file_issues",
     "agent_instructions",
     "resolve_agent_types",
+    "session_agent_type_sources",
     "workspace_agent_rejections",
     "workspace_agent_types",
 ]

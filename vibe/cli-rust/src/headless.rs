@@ -12,6 +12,7 @@ mod open;
 mod pre_turn;
 mod report;
 mod session;
+mod structured;
 mod subagents;
 mod turn;
 mod usage;
@@ -26,6 +27,7 @@ pub use config::{agent_config, build_disabled_tools, start_params, turn_id_from}
 pub use drive::{drive, stopped_report, turn_error_outcome};
 pub use open::open_failure;
 pub use report::final_outcome;
+pub(crate) use structured::read_output_schema;
 pub use subagents::{read_subagents, stop_subagents, subagent_report, wait_for_subagents};
 pub use usage::UsageBaseline;
 
@@ -45,6 +47,14 @@ pub async fn run(
     tracing::info!("USER: {prompt}");
 
     let stop = headless.stop.clone();
+    if stop.requested_outcome() == Some(RunOutcome::InfrastructureFailure) {
+        return headless
+            .fail(
+                RunOutcome::InfrastructureFailure,
+                "headless output is unavailable",
+            )
+            .into();
+    }
     // Every stop signal feeds StopRequests, so a SIGTERM, SIGINT or SIGHUP
     // takes the one stop path, with its export.
     let mut shutdown = match signal::install() {

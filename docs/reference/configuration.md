@@ -227,6 +227,53 @@ orchestrator copies. Child-only values, such as child session logging, are
 written to the copied override layer rather than persisted into the parent's
 TOML.
 
+## Advisor
+
+`advisor_model` selects a separate model alias for advice. For example,
+`advisor_model = "mistral-large-4-0"` makes Mistral Large 4 available to advise
+new sessions. Use `/advisor` to pick a saved or session-only choice, or
+`/advisor off` to disable it. The active model still runs the session.
+
+The main model starts work immediately. During a turn, it can call
+`consult_advisor` at the hard moments: after orienting itself and before
+committing to an approach, when it is stuck, before it declares a
+multi-step task done, and before it reports one blocked, failed or not met.
+The advisor reads the session's conversation: the
+user's messages, the main model's replies, and its tool calls with their
+results, including the current turn's. It reads up to the latest 500 history
+entries. A long history keeps the first and the latest user messages and the
+newest entries, about 120,000 characters in all, with each entry shortened to
+4,000. The main model adds the question it needs decided. The
+advisor has no tools, and its answer returns as a tool result in the same
+turn. Clients show the call as "Seeking wisdom" while it runs, then "Sought
+wisdom from" the advisor model, with the advice as its body. The terminal
+gives it a row of its own, outside tool groups and `Worked for` groups. The
+conversation goes to the advisor model's provider, which may differ
+from the main model's. If a tool call fails again in a turn with the same
+input and the same output, numbers aside, such as a command that exits
+non-zero twice or ends by printing a non-zero `$?`, Vibe appends one reminder
+to call `consult_advisor` to that result, after the output. It adds at most one reminder per turn, and
+none after the advisor was consulted, in subagents, or when tool filters or a
+`never` permission keep the model from calling it.
+
+Vibe permits three such calls per turn. The advisor reasons at medium when its
+model offers that level and defaults to high or max, and has 8,192 output
+tokens for its reasoning and answer. A reply that tries to call a tool is asked
+again for plain text, and a reply whose reasoning used the whole budget is
+retried at the model's lowest level. Advice cut off at the limit returns with a
+note that it was cut. Brief provider retries and these second attempts share a
+150-second deadline. A failure reports a reason, such as a billing refusal
+(HTTP 402) or the deadline, and lets the main model continue, and the app
+server log records why the advisor could not run. Tool filters and
+`[tools.consult_advisor]` permissions apply to this call.
+
+For longer consultations, the main agent can start a named advisor subagent.
+A finished named advisor stays idle for follow-up questions. Advice uses the
+shared session budget when a limit is set. The subagent switch and available-model
+policy apply to the advisor.
+Vibe reports a configuration issue if a custom profile named `vibe-advisor`
+prevents the built-in advisor from loading.
+
 ## Settings Vibe does not use
 
 `VibeConfigSchema.check_layer_keys` checks the keys of the user TOML, each user

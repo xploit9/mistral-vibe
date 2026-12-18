@@ -3050,12 +3050,16 @@ def session_is_live(root: Path, session_id: str) -> bool:
         return False
 
 
-def sweep_session_leases(root: Path) -> dict[str, int | None]:
-    """Map each held session to its holder's process ID, deleting unheld lease files."""
+def sweep_session_leases(root: Path, *, wait: bool = True) -> dict[str, int | None]:
+    """Map each held session to its holder's process ID, deleting unheld lease files.
+
+    With ``wait=False``, raise ``BlockingIOError`` at once when another process
+    holds the registry lock, instead of waiting for it.
+    """
     directory = root / "active"
     if not directory.is_dir():
         return {}
-    with _lease_directory_lock(directory):
+    with _lease_directory_lock(directory, blocking=wait):
         return _sweep_lease_directory(directory)
 
 
@@ -8234,13 +8238,17 @@ def _next_generation(generation_root: Path, snapshot_sequence: int) -> str:
     return f"{generation:016d}"
 
 
+_WINDOWS_LOCK_WAIT_S = 10.0
+_WINDOWS_LOCK_RETRY_S = 0.02
+
+
 @contextmanager
-def _lease_directory_lock(directory: Path) -> Iterator[None]:
+def _lease_directory_lock(directory: Path, *, blocking: bool = True) -> Iterator[None]:
     # Unlike touch, this keeps the registry mtime unchanged for polling readers.
     flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0)
     file = os.fdopen(os.open(directory / ".registry", flags, 0o600), "r+b")
     try:
-        _acquire_file_lock(file, blocking=True)
+        _acquire_file_lock(file, blocking=blocking)
     except BaseException:
         file.close()
         raise
@@ -8258,13 +8266,20 @@ def _acquire_file_lock(file: Any, *, blocking: bool = False) -> None:
         # Byte 0, past the end of an empty file: Windows locks it all the
         # same, so the file is never written. Raw lseek: the lock starts at
         # the descriptor's position.
-        os.lseek(file.fileno(), 0, os.SEEK_SET)
-        try:
-            mode = msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK
-            msvcrt.locking(file.fileno(), mode, 1)
-        except OSError as exc:
-            raise BlockingIOError from exc
-        return
+        descriptor = file.fileno()
+        # LK_LOCK retries once a second for 10 s, so a lock held for a moment
+        # costs a waiter a whole second: retry often, to the same bound.
+        deadline = time.monotonic() + (_WINDOWS_LOCK_WAIT_S if blocking else 0)
+        while True:
+            os.lseek(descriptor, 0, os.SEEK_SET)
+            try:
+                msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+            except OSError as exc:
+                if time.monotonic() >= deadline:
+                    raise BlockingIOError from exc
+                time.sleep(_WINDOWS_LOCK_RETRY_S)
+            else:
+                return
     import fcntl
 
     try:

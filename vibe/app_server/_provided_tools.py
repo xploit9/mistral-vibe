@@ -30,6 +30,14 @@ if TYPE_CHECKING:
     )
     from vibe.core.config import VibeConfigSchema
 
+from vibe.app_server._advisor import (
+    ADVISOR_TOOL_DESCRIPTION,
+    ADVISOR_TOOL_NAME,
+    ADVISOR_UNAVAILABLE,
+    CONSULTS_PER_TURN,
+    AdvisorConsultArgs,
+    AdvisorConsultResult,
+)
 from vibe.app_server._compact_context import (
     COMPACT_CONTEXT_TOOL_DESCRIPTION,
     COMPACT_CONTEXT_TOOL_NAME,
@@ -260,6 +268,7 @@ TODO_TOOL_NAME = "todo"
 # so the permission resolver reads `[tools.todo]` for `vibe.todo`.
 VIBE_PROVIDED_TOOL_NAMES = {
     f"{VIBE_TOOL_GROUP}.{TODO_TOOL_NAME}": TODO_TOOL_NAME,
+    f"{VIBE_TOOL_GROUP}.{ADVISOR_TOOL_NAME}": ADVISOR_TOOL_NAME,
     f"{VIBE_TOOL_GROUP}.{CRON_TOOL_NAME}": CRON_TOOL_NAME,
     f"{VIBE_TOOL_GROUP}.{START_SESSION_TOOL_NAME}": START_SESSION_TOOL_NAME,
     f"{VIBE_TOOL_GROUP}.{LIST_SESSIONS_TOOL_NAME}": LIST_SESSIONS_TOOL_NAME,
@@ -300,6 +309,7 @@ VIBE_PROVIDED_TOOL_NAMES = {
 # Scratchpad writes only inside the session's own storage and is pinned allowed.
 VIBE_PROVIDED_TOOL_MODES: dict[str, ToolApprovalMode] = {
     TODO_TOOL_NAME: "ask",
+    ADVISOR_TOOL_NAME: "ask",
     CRON_TOOL_NAME: "ask",
     WEB_SEARCH_TOOL_NAME: "ask",
     LIST_SESSIONS_TOOL_NAME: "ask",
@@ -352,6 +362,7 @@ def vibe_tool_groups(  # noqa: PLR0913 - independent optional client capabilitie
     *,
     enabled_tools: Sequence[str] = (),
     disabled_tools: Sequence[str] = (),
+    advisor: bool = False,
     session_spawn: Sequence[SpawnModel] | None = None,
     session_peers: bool = False,
     session_peer_restore: bool = False,
@@ -382,6 +393,18 @@ def vibe_tool_groups(  # noqa: PLR0913 - independent optional client capabilitie
                 # Programmatic too: a `run_typescript` program is one tool call, so a
                 # direct-only tool leaves the list frozen until the program returns.
                 exposure="direct_and_programmatic",
+            )
+        )
+    if advisor and _passes_tool_filters(
+        ADVISOR_TOOL_NAME, enabled=enabled_tools, disabled=disabled_tools
+    ):
+        tools.append(
+            RustProvidedToolDefinition(
+                name=ADVISOR_TOOL_NAME,
+                description=ADVISOR_TOOL_DESCRIPTION,
+                input_schema=AdvisorConsultArgs.model_json_schema(),
+                output_schema=AdvisorConsultResult.model_json_schema(),
+                exposure="direct",
             )
         )
     if _passes_tool_filters(
@@ -860,12 +883,18 @@ class VibeProvidedTools:
         # in-place rewind keeps the session alive, and a list that outlived the
         # truncated history would let `todo read` return the discarded entries.
         self._todos: dict[str, list[TodoItem]] = {}
+        # Per session: the turn of the latest consultation and how many it made.
+        self._advisor_turns: dict[str, tuple[str, int]] = {}
 
-    def runner_factory(  # noqa: PLR0913 - one optional hook per tool family, all keyword-only
+    def runner_factory(  # noqa: PLR0913, PLR0915 - one optional hook per tool family, all keyword-only
         self,
         storage_root: str | Path,
         *,
         max_todos: Callable[[], int],
+        consult_advisor: Callable[
+            [str, AdvisorConsultArgs], Awaitable[AdvisorConsultResult]
+        ]
+        | None = None,
         scheduled_loops: Callable[[str], Awaitable[UnifiedScheduledLoops]]
         | None = None,
         session_spawner: SessionSpawner | None = None,
@@ -917,7 +946,11 @@ class VibeProvidedTools:
 
             async def run(call: ToolCall) -> ToolOutcome:  # noqa: PLR0912 - one branch per tool family
                 try:
-                    if call.tool == CRON_TOOL_NAME:
+                    if call.tool == ADVISOR_TOOL_NAME:
+                        result = await self._consult_once(
+                            session_id, call, consult_advisor
+                        )
+                    elif call.tool == CRON_TOOL_NAME:
                         if scheduled_loops is None:
                             raise ValueError(
                                 "Scheduled prompts are not available for this session"
@@ -1073,6 +1106,26 @@ class VibeProvidedTools:
 
         return build
 
+    async def _consult_once(
+        self,
+        session_id: str,
+        call: ToolCall,
+        consult: Callable[[str, AdvisorConsultArgs], Awaitable[AdvisorConsultResult]]
+        | None,
+    ) -> AdvisorConsultResult:
+        if consult is None:
+            raise ValueError(ADVISOR_UNAVAILABLE)
+        args = AdvisorConsultArgs.model_validate(call.arguments)
+        turn, count = self._advisor_turns.get(session_id, (call.turn_id, 0))
+        count = count + 1 if turn == call.turn_id else 1
+        if count > CONSULTS_PER_TURN:
+            raise ValueError(
+                f"The advisor was already consulted {CONSULTS_PER_TURN} times "
+                "during this turn."
+            )
+        self._advisor_turns[session_id] = (call.turn_id, count)
+        return await consult(session_id, args)
+
     def forget_todos(self, session_id: str) -> None:
         # In place, because the session's executor closure holds this same list.
         self._todos.get(session_id, []).clear()
@@ -1081,6 +1134,7 @@ class VibeProvidedTools:
         # By reference: a live session's executor closes over the lists the previous
         # holder handed out, so a copy would leave them unreachable.
         self._todos = other._todos
+        self._advisor_turns = other._advisor_turns
 
 
 async def _run(

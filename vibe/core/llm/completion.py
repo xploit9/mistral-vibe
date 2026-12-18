@@ -39,7 +39,12 @@ if TYPE_CHECKING:
     from vibe.core.types import ImageAttachment
     from vibe.utils.http import ClientCertificate
 
-__all__ = ["CompletionTransport", "ImageReadError", "complete_once"]
+__all__ = [
+    "CompletionTransport",
+    "ImageReadError",
+    "complete_once",
+    "completion_pricing",
+]
 
 _IMAGE_CACHE_MAX = 32
 
@@ -74,6 +79,16 @@ class CompletionTransport:
             client_certificate=config.tls_client_certificate(),
             http_transport_pool=http_transport_pool,
         )
+
+
+def completion_pricing(model: ModelConfig) -> CompletionPricing:
+    from mistralai_vibe_local_harness.vibe import CompletionPricing
+
+    return CompletionPricing(
+        input_per_million=model.input_price,
+        output_per_million=model.output_price,
+        cached_input_per_million=model.cached_input_price,
+    )
 
 
 async def complete_once(  # noqa: PLR0913 - one request knob each, all keyword-only

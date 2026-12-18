@@ -1,0 +1,227 @@
+from __future__ import annotations
+
+from collections.abc import Callable
+import json
+from pathlib import Path
+
+import httpx
+import pytest
+import respx
+
+from vibe.app_server.host import AppServerHost
+from vibe.app_server.models import CompletedEffectState, PublicEffectEntry
+from vibe.app_server.protocol import ConfigWriteOpWire
+from vibe.app_server.session import AppServerSession
+
+_MODEL = "mistral-large-4-0"
+_BRIEF = "Review my cache strategy independently."
+_CONSULT = """
+async function main() {
+  await tools.agents.spawn({
+    config_name: "vibe-advisor", name: "live-advisor", message: "Review my cache strategy independently."
+  });
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const { agents } = await tools.agents.list({});
+    const child = agents.find((agent) => agent.name === "live-advisor");
+    if (child && child.status !== "running") return child;
+    await tools.self.sleep({ seconds: 0.2 });
+  }
+  return "Advisor did not settle";
+}
+"""
+
+
+@pytest.mark.one_path
+@pytest.mark.asyncio
+@pytest.mark.parametrize("promote_first", [False, True])
+async def test_advisor_choice_reaches_the_current_session(
+    backend_contract_session: AppServerSession,
+    backend_contract_mistral_api: respx.Route,
+    backend_contract_mistral_response: Callable[..., httpx.Response],
+    promote_first: bool,
+) -> None:
+    session = backend_contract_session
+    config = session.resources.config
+    backend_contract_mistral_api.mock(
+        return_value=backend_contract_mistral_response("Ordinary turn.")
+    )
+    if promote_first:
+        _ = [event async for event in session.act("Begin the session.")]
+
+    invalid = await config.write(
+        [ConfigWriteOpWire(op="set", path="/advisor_model", value="missing")],
+        reason="advisor choice",
+    )
+    assert invalid.rejected
+    assert invalid.runtime.config.advisor_model == ""
+
+    changed = await config.write(
+        [ConfigWriteOpWire(op="set", path="/advisor_model", value=_MODEL)],
+        reason="advisor choice",
+    )
+    assert not changed.rejected
+    assert not changed.failures
+    assert changed.runtime.config.advisor_model == _MODEL
+    assert changed.runtime.config.active_model == invalid.runtime.config.active_model
+
+    root_requests: list[str] = []
+    consulted: list[str] = []
+    call_id = "live_consultation"
+    code = _CONSULT
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        messages = json.dumps(payload["messages"])
+        if payload["model"] == _MODEL:
+            if _BRIEF in messages:
+                consulted.append(messages)
+                return backend_contract_mistral_response(
+                    "Test stale reads before shipping."
+                )
+            return backend_contract_mistral_response("Identify the cache invariant.")
+        root_requests.append(messages)
+        if call_id in messages:
+            return backend_contract_mistral_response("Reviewed.")
+        return backend_contract_mistral_response(
+            "",
+            tool_calls=[
+                {
+                    "id": call_id,
+                    "index": 0,
+                    "function": {
+                        "name": "run_typescript",
+                        "arguments": json.dumps({"code": code}),
+                    },
+                }
+            ],
+        )
+
+    backend_contract_mistral_api.mock(side_effect=respond)
+    _ = [event async for event in session.act("Consult the configured advisor.")]
+    assert len(consulted) == 1
+    assert 'config_name: \\"vibe-advisor\\"' in root_requests[0]
+    assert "Test stale reads before shipping." in root_requests[-1]
+
+    override = await config.write(
+        [
+            ConfigWriteOpWire(
+                op="set", path="/advisor_model", value=_MODEL, target_layer="overrides"
+            )
+        ],
+        reason="session advisor",
+    )
+    assert not override.rejected and not override.failures
+    shadowed_invalid = await config.write(
+        [ConfigWriteOpWire(op="set", path="/advisor_model", value="missing")],
+        reason="invalid saved advisor",
+    )
+    assert shadowed_invalid.rejected
+    assert shadowed_invalid.runtime.config.advisor_model == _MODEL
+
+    disabled = await config.write(
+        [
+            ConfigWriteOpWire(op="set", path="/advisor_model", value=""),
+            ConfigWriteOpWire(
+                op="set", path="/advisor_model", value="", target_layer="overrides"
+            ),
+        ],
+        reason="advisor off",
+    )
+    assert not disabled.rejected
+    assert not disabled.failures
+    assert disabled.runtime.config.advisor_model == ""
+    assert disabled.runtime.config.active_model == invalid.runtime.config.active_model
+    call_id = "disabled_consultation"
+    code = _CONSULT.replace("live-advisor", "disabled-advisor")
+    _ = [event async for event in session.act("Verify the advisor is off.")]
+    assert len(consulted) == 1
+    assert "unknown subagent type" in root_requests[-1].lower()
+
+
+@pytest.mark.both_paths
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [1, 2])
+async def test_advisor_spawn_reports_eviction_at_child_limit(
+    backend_contract_session: AppServerSession,
+    backend_contract_mistral_api: respx.Route,
+    backend_contract_mistral_response: Callable[..., httpx.Response],
+    limit: int,
+) -> None:
+    session = backend_contract_session
+    changed = await session.resources.config.write(
+        [
+            ConfigWriteOpWire(op="set", path="/advisor_model", value=_MODEL),
+            ConfigWriteOpWire(op="set", path="/max_subagents", value=limit),
+        ],
+        reason="advisor child limit",
+    )
+    assert not changed.rejected and not changed.failures
+
+    name = "live-advisor"
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        messages = json.dumps(payload["messages"])
+        if payload["model"] == _MODEL:
+            return backend_contract_mistral_response(f"Advice from {name}.")
+        call_id = f"consult-{name}"
+        if call_id in messages:
+            return backend_contract_mistral_response("Reviewed.")
+        return backend_contract_mistral_response(
+            "",
+            tool_calls=[
+                {
+                    "id": call_id,
+                    "index": 0,
+                    "function": {
+                        "name": "run_typescript",
+                        "arguments": json.dumps({
+                            "code": _CONSULT.replace("live-advisor", name)
+                        }),
+                    },
+                }
+            ],
+        )
+
+    backend_contract_mistral_api.mock(side_effect=respond)
+    _ = [event async for event in session.act("Ask the first advisor.")]
+    name = "next-advisor"
+    _ = [event async for event in session.act("Ask a fresh advisor.")]
+
+    first, second = [
+        entry.state
+        for entry in session.history
+        if isinstance(entry, PublicEffectEntry) and entry.title == "agents.spawn"
+    ]
+    assert isinstance(first, CompletedEffectState)
+    assert isinstance(second, CompletedEffectState)
+    assert first.display.warnings == []
+    assert second.display.warnings == (
+        ["Closed live-advisor to make room."] if limit == 1 else []
+    )
+
+
+@pytest.mark.both_paths
+@pytest.mark.asyncio
+async def test_advisor_cannot_report_an_unrelated_profile_as_bound(
+    backend_contract_host: AppServerHost, config_dir: Path
+) -> None:
+    agents = config_dir / "agents"
+    agents.mkdir(exist_ok=True)
+    (agents / "vibe-advisor.toml").write_text(
+        'description = "Local reviewer"\nagent_type = "subagent"\n', encoding="utf-8"
+    )
+    session = await backend_contract_host.open_session()
+    try:
+        changed = await session.resources.config.write(
+            [ConfigWriteOpWire(op="set", path="/advisor_model", value=_MODEL)],
+            reason="advisor choice",
+        )
+        assert not changed.rejected
+        assert changed.runtime.config.advisor_model == ""
+        assert any(
+            "vibe-advisor" in issue.message and "could not be bound" in issue.message
+            for issue in changed.runtime.issues
+        )
+    finally:
+        await session.close()

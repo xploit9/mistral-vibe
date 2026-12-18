@@ -126,7 +126,7 @@ pub fn submit(
                     clear_and_remember(app, &value);
                     crate::telemetry::slash_command_used(app, command, "builtin");
                 } else {
-                    let message = format!("Slash commands cannot be queued — {}", blocker.hint());
+                    let message = busy_refusal(&value, blocker.hint());
                     reject_input(app, &value, message);
                 }
                 return false;
@@ -246,6 +246,12 @@ fn record_loop_usage(app: &App, value: &str) {
 fn reject_input(app: &mut App, value: &str, message: String) {
     crate::ui::notice::show_sticky(app, Severity::Warning, &message);
     remember(app, value);
+}
+
+/// The refusal naming the command as typed (`parse` returns its canonical alias), so it matches the kept input.
+fn busy_refusal(value: &str, hint: &str) -> String {
+    let typed = value.split_whitespace().next().unwrap_or(value);
+    format!("{typed} cannot be queued — {hint}")
 }
 
 /// Why a click or navigation-mode Enter cannot open `/model` or `/thinking` now.

@@ -193,6 +193,11 @@ pub(super) fn push_effect(
     };
     between.prefix(|_| gutter.clone());
     lines.append(between);
+    if effect.is_subagent() {
+        for warning in effect.warnings() {
+            super::startup::push_warning(lines, &clean_output(warning), width);
+        }
+    }
     lines.append(result);
 }
 

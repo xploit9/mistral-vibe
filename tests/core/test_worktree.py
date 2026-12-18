@@ -1654,8 +1654,8 @@ def test_prune_snapshots_dirty_and_untracked_but_keeps_held_worktrees(
     removable = _prepare_auto(Path(repo.working_dir), suggested_name="removable")
     newest = _prepare_auto(Path(repo.working_dir), suggested_name="newest")
     _finish_starts(dirty, untracked, held, removable, newest)
-    (dirty.root / "file.txt").write_text("changed\n")
-    (untracked.root / "untracked.txt").write_text("local\n")
+    (dirty.root / "file.txt").write_text("changed\n", newline="\n")
+    (untracked.root / "untracked.txt").write_text("local\n", newline="\n")
     _hold(held.root, "session-a")
     _age_claim(_claim(repo, dirty.name), 50)
     _age_claim(_claim(repo, untracked.name), 40)
@@ -4645,12 +4645,12 @@ def test_releasing_two_dirty_worktrees_of_one_name_keeps_both_snapshots(
     repo = _init_repo(tmp_path / "repo")
     first = _prepare_auto(Path(repo.working_dir), suggested_name="fix-tests")
     _finish_starts(first)
-    (first.root / "notes.txt").write_text("first\n")
+    (first.root / "notes.txt").write_text("first\n", newline="\n")
     earlier = _release(first.root, "test-session")
     second = _prepare_auto(Path(repo.working_dir), suggested_name="fix-tests")
     _finish_starts(second)
     assert second.name == first.name
-    (second.root / "notes.txt").write_text("second\n")
+    (second.root / "notes.txt").write_text("second\n", newline="\n")
 
     # Do
     later = _release(second.root, "test-session")

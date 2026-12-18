@@ -17,6 +17,11 @@ use vibe_rs::worktree_gate;
 use vibe_rs::{agents, event_loop, observability, session_exit, setup, terminal, ui, utils};
 
 fn main() -> std::process::ExitCode {
+    // Before anything reads the environment: the launch file stands in for a wrapper launcher.
+    if let Err(error) = vibe_rs::startup::apply_launch_file() {
+        session_exit::print_error(&format!("Invalid launch file {error}"));
+        return std::process::ExitCode::from(1);
+    }
     // Capture and scrub OSC7577_TOKEN before any thread or child process spawns.
     let resume_token = vibe_rs::program_resume::capture_and_scrub_token();
     let invocation_cwd = std::env::current_dir().ok();
@@ -81,6 +86,29 @@ async fn run(
     if let Some(cwd) = invocation_cwd.as_deref() {
         cli.resolve_headless_paths(cwd);
     }
+    if let Some(dir) = cli.run_status.as_deref() {
+        let status = vibe_rs::run_export::read_run_status(dir);
+        return match status.and_then(|status| {
+            use std::io::Write;
+            let mut out = std::io::stdout().lock();
+            serde_json::to_writer(&mut out, &status)?;
+            writeln!(out)
+        }) {
+            Ok(()) => Ok(std::process::ExitCode::SUCCESS),
+            Err(error) => {
+                eprintln!("Error: could not read or write run status: {error}");
+                Ok(std::process::ExitCode::FAILURE)
+            }
+        };
+    }
+    if !cli.is_headless()
+        && (cli.run_id.is_some()
+            || cli.output_schema.is_some()
+            || !cli.require_verification.is_empty())
+    {
+        eprintln!("Error: --run-id, --output-schema and --require-verification require -p or --prompt-file");
+        return Ok(std::process::ExitCode::FAILURE);
+    }
     // Reject a --time-limit that is not positive and finite at parse time;
     // it would otherwise panic in Duration::from_secs_f64.
     if let Some(message) = vibe_rs::headless_run::invalid_time_limit(cli.time_limit) {
@@ -118,6 +146,18 @@ async fn run(
             std::process::exit(1);
         }
     };
+    if cli.verification_fingerprint {
+        return match vibe_rs::run_export::verification_tree_fingerprint(&cwd) {
+            Ok(digest) => {
+                println!("{digest}");
+                Ok(std::process::ExitCode::SUCCESS)
+            }
+            Err(error) => {
+                eprintln!("Error: could not fingerprint the Git worktree: {error}");
+                Ok(std::process::ExitCode::FAILURE)
+            }
+        };
+    }
     // Validate `--add-dir` paths before the run starts: a path that is not
     // a directory is a usage error.
     if let Some(run) = &headless {
@@ -195,7 +235,7 @@ async fn run(
 
     // Headless (programmatic) mode: no TUI, no terminal init.
     if cli.is_headless() {
-        let headless = headless.expect("a headless run is built for -p/--prompt-file");
+        let mut headless = headless.expect("a headless run is built for -p/--prompt-file");
         // A missing prompt fails the run, export included.
         let options = match cli.headless_options(stdin_prompt) {
             Ok(opts) => opts,
@@ -203,6 +243,30 @@ async fn run(
                 return Ok(headless.fail(RunOutcome::UsageError, &message).into());
             }
         };
+        if let (Some(dir), Some(id)) = (&cli.output_dir, &cli.run_id) {
+            if let Err(error) = headless.claim_output(dir, id) {
+                let outcome = if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    RunOutcome::UsageError
+                } else {
+                    RunOutcome::InfrastructureFailure
+                };
+                return Ok(headless
+                    .fail(
+                        outcome,
+                        &format!("could not claim the run directory: {error}"),
+                    )
+                    .into());
+            }
+        } else if let Some(dir) = &cli.output_dir {
+            if let Err(error) = vibe_rs::run_export::check_export_destination(dir, None) {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    headless.output_dir = None;
+                    return Ok(headless
+                        .fail(RunOutcome::UsageError, &error.to_string())
+                        .into());
+                }
+            }
+        }
         // `change_workdir` already resolved and chdir'd; re-resolving here would
         // reinterpret relative `--workdir` values against the new directory.
         observability::sentry::init_sentry(false, true, [].into());

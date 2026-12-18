@@ -711,11 +711,13 @@ pub struct ModelOption {
     pub cost_budget_available: bool,
 }
 
-/// `/model` picker state (a bottom-app).
+/// `/model` and `/advisor` picker state (a bottom-app).
 #[derive(Default)]
 pub struct ModelPicker {
     /// While set the picker replaces the input box: title, option list, hint.
     pub open: bool,
+    /// Whether the picker selects the active model or the advisor.
+    pub mode: crate::model_picker::Mode,
     /// Highlighted visible row and the viewport.
     pub list: crate::option_list::OptionList<crate::option_list::MultiAction>,
     /// The `/` fuzzy filter over the rows; empty shows every model.
@@ -724,6 +726,8 @@ pub struct ModelPicker {
     pub models: Vec<ModelOption>,
     /// The active model's alias (`activeModel.alias`).
     pub current_model: String,
+    /// The advisor alias (`advisorModel`), empty when off and absent on older servers.
+    pub advisor_model: Option<String>,
     /// Whether the active model is pinned (`activeModelPinned`); unpinned = Default.
     pub is_pinned: bool,
     /// Display name of the default model, shown in the Default row hint.
@@ -1258,9 +1262,16 @@ impl App {
             && self.subagents.refresh_at.is_none()
     }
 
+    pub(crate) fn main_input_cursor_blinks(&self) -> bool {
+        self.session.startup_config.cursor_blink
+            && !(cfg!(windows)
+                && std::env::var_os("ORCA_TERMINAL_HANDLE")
+                    .is_some_and(|handle| !handle.is_empty()))
+    }
+
     /// Only the main input ignores the shared blink phase when blinking is disabled.
     pub fn main_input_cursor_on(&self) -> bool {
-        self.view.app_focus && (!self.session.startup_config.cursor_blink || self.view.cursor_on)
+        self.view.app_focus && (!self.main_input_cursor_blinks() || self.view.cursor_on)
     }
 
     /// Follow terminal focus; unfocused carets stay hidden.

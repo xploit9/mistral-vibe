@@ -18,7 +18,8 @@ pub fn apply_runtime(app: &mut App, response: &Value) {
             .into_iter()
             .partition(|m| m.requires.is_some());
         app.model_picker.locked = locked.into_iter().filter_map(model_option).collect();
-        let models: Vec<ModelOption> = models.into_iter().filter_map(model_option).collect();
+        let mut models: Vec<ModelOption> = models.into_iter().filter_map(model_option).collect();
+        name_shared_display_names(&mut models);
         let alias = config.default_model_alias;
         app.model_picker.default_display_name = models
             .iter()
@@ -26,9 +27,20 @@ pub fn apply_runtime(app: &mut App, response: &Value) {
             .map_or_else(|| alias.clone(), |model| model.display_name.clone());
         app.model_picker.models = models;
         app.model_picker.current_model = config.active_model.map(|m| m.alias).unwrap_or_default();
+        app.model_picker.advisor_model = config.advisor_model;
         app.model_picker.is_pinned = config.active_model_pinned;
         app.model_picker.default_alias = alias;
     });
+}
+
+/// Two catalogue entries can share a display name; their aliases tell the rows apart.
+fn name_shared_display_names(models: &mut [ModelOption]) {
+    let names: Vec<String> = models.iter().map(|model| model.display_name.clone()).collect();
+    for model in models {
+        if names.iter().filter(|name| **name == model.display_name).count() > 1 {
+            model.display_name = format!("{} ({})", model.display_name, model.alias);
+        }
+    }
 }
 
 /// Apply a change to what the picker lists (a runtime or an account read): under the open

@@ -78,7 +78,7 @@ async fn compact_is_refused_on_a_paused_queue() {
     assert_eq!(wired.app.chat_input.full_text(), "/compact");
     assert_eq!(
         notice_text(&wired.app),
-        Some("Slash commands cannot be queued — send the held prompts with Enter or remove them first."),
+        Some("/compact cannot be queued — send the held prompts with Enter or remove them first."),
     );
     assert!(wired.sent_frames().await.is_empty());
 }

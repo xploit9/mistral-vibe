@@ -2809,6 +2809,10 @@ async def run_pre_tool_call_hooks(
     return RustPreToolCallContinue(effective_arguments=tool_call.call.arguments)
 
 
+# Binding IDs already reported as stale in this process.
+_stale_bindings: set[str] = set()
+
+
 def _resolve_hooks[H](
     binding_ids: Sequence[str], registry: Mapping[str, H]
 ) -> list[tuple[str, H]]:
@@ -2827,11 +2831,15 @@ def _resolve_hooks[H](
         seen.add(binding_id)
         handler = registry.get(binding_id)
         if handler is None:
-            logger.warning(
-                "Skipping hook binding %r with no registered handler "
-                "(hooks.toml changed since the session's bindings were persisted)",
-                binding_id,
-            )
+            # A resumed session asks for the stale binding on every call: say so once.
+            if binding_id not in _stale_bindings:
+                _stale_bindings.add(binding_id)
+                logger.warning(
+                    "Skipping hook binding %r with no registered handler "
+                    "(hooks.toml changed since the session's bindings were "
+                    "persisted); further skips are not logged",
+                    binding_id,
+                )
             continue
         handlers.append((binding_id, handler))
     return handlers

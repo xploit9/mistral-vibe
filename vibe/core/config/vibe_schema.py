@@ -986,6 +986,10 @@ class VibeConfigSchema(ConfigSchema):  # noqa: PLR0904 - the effective config re
             " default model."
         ),
     )
+    advisor_model: Annotated[str, WithReplaceMerge()] = Field(
+        default="",
+        description="Model alias for independent advice. An empty value turns the advisor off.",
+    )
     # Other names for catalog models (model ID -> names), populated at runtime
     # by the model catalog layer: a pin on one of them selects that model.
     catalog_model_aliases: Annotated[dict[str, list[str]], WithReplaceMerge()] = Field(
@@ -2234,6 +2238,10 @@ class VibeConfigSchema(ConfigSchema):  # noqa: PLR0904 - the effective config re
             set(self.models) | set(self._unconfigured_providers),
         )
         for alias, reason in index.dropped.items():
+            # The catalog lists some model IDs as another model's alias as well:
+            # that name still selects the model it names, so nothing to report.
+            if (model := self.models.get(alias)) is not None and model.name == alias:
+                continue
             warn_ignored_alias(alias, reason)
         object.__setattr__(self, "_alias_targets", index.targets)
         if target := index.targets.get(self.active_model):

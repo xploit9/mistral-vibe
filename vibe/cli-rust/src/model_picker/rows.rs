@@ -2,7 +2,7 @@
 
 use std::cmp::Reverse;
 
-use super::{locked, Row, DEFAULT_LABEL};
+use super::{locked, Row};
 use crate::app::{App, ModelOption};
 use crate::utils::fuzzy;
 
@@ -55,7 +55,7 @@ fn ranked_rows(app: &App) -> Vec<Row> {
         return rows;
     }
     let mut scored: Vec<(i64, Row)> = Vec::new();
-    if let Some(score) = fuzzy::score(query, DEFAULT_LABEL) {
+    if let Some(score) = fuzzy::score(query, app.model_picker.mode.default_label()) {
         scored.push((score, Row::Default));
     }
     scored.extend(

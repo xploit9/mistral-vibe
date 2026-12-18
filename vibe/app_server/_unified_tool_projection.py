@@ -28,6 +28,7 @@ from vibe.app_server._pr_auto_fix import (
 )
 from vibe.app_server.models import (
     ApprovalCallbackDetail,
+    CancelledEffectState,
     CompletedEffectState,
     EffectCallDisplay,
     EffectDetail,
@@ -307,6 +308,11 @@ class _CronResult(_SourceModel):
     cleared_count: int | None = Field(default=None, ge=0)
 
 
+class _AdvisorResult(_SourceModel):
+    model: str
+    advice: str
+
+
 class _ToolResultEnvelope(_SourceModel):
     model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
@@ -443,6 +449,8 @@ class _ProcessOutputEnvelope(_SourceModel):
 class _ProjectedCall:
     detail: EffectDetail
     project_result: Callable[[CompletedEffectState], CompletedEffectState]
+    # The header of a cancelled call the Harness gave none, where the call's bare message misreads.
+    cancelled_message: str | None = None
 
 
 def project_unified_history_entry(
@@ -523,6 +531,15 @@ def _project_effect(
             state = projected.project_result(state)
         except (TypeError, ValueError, ValidationError):
             return entry
+    elif (
+        isinstance(state, CancelledEffectState)
+        and state.display is None
+        and projected.cancelled_message is not None
+    ):
+        display = EffectResultDisplay(
+            success=False, message=projected.cancelled_message
+        )
+        state = state.model_copy(update={"display": display})
     return entry.model_copy(update={"detail": projected.detail, "state": state})
 
 
@@ -1822,6 +1839,38 @@ def _project_goal(detail: GenericEffectDetail) -> _ProjectedCall:
     )
 
 
+def _project_advisor(detail: GenericEffectDetail) -> _ProjectedCall:
+    """A consultation reads as seeking wisdom; its advice is the expandable body."""
+    # No settled message: a failed call's header is its own reason, not "Sought wisdom".
+    display = EffectCallDisplay(
+        summary="Seeking wisdom",
+        verb="Seeking",
+        message="wisdom",
+        settled_verb="Sought",
+        status_text="Seeking wisdom",
+    )
+
+    def project_result(state: CompletedEffectState) -> CompletedEffectState:
+        envelope = _ToolResultEnvelope.model_validate(state.output)
+        result = _AdvisorResult.model_validate(envelope.structured_content)
+        return state.model_copy(
+            update={
+                "display": state.display.model_copy(
+                    update={"verb": "Sought", "message": f"wisdom from {result.model}"}
+                ),
+                "output": result.advice,
+                "output_text": result.advice,
+            }
+        )
+
+    return _ProjectedCall(
+        detail=detail.model_copy(update={"display": display}),
+        project_result=project_result,
+        # Clients drop the verb of a cancelled call, which would leave a bare "wisdom".
+        cancelled_message="Stopped seeking wisdom",
+    )
+
+
 _SCRATCHPAD_VERBS: dict[str, tuple[str, str]] = {
     "list": ("Listing", "Listed"),
     "read": ("Reading", "Read"),
@@ -2666,6 +2715,7 @@ _CALL_PROJECTORS: dict[str, Callable[[GenericEffectDetail], _ProjectedCall]] = {
     "todo": _project_todo,
     "vibe.todo": _project_todo,
     "vibe.cron": _project_cron,
+    "vibe.consult_advisor": _project_advisor,
     "vibe.unified_harness_scratchpad": _project_scratchpad,
     "vibe.get_goal": _project_goal,
     "vibe.create_goal": _project_goal,

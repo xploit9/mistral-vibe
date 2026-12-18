@@ -1,20 +1,24 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 import contextlib
 import json
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
 import respx
 
+import mistralai_vibe_local_harness.vibe as harness
 from tests.app_server.backend_contract.conftest import (
     BackendContractConnection,
     connect_backend_contract_host,
 )
+from vibe.app_server import _runtime
 from vibe.app_server._process_services import ProcessServices
+from vibe.app_server.host import AppServerHost
 from vibe.app_server.local import LocalHarnessHost, LocalHarnessOptions
 from vibe.app_server.models import PublicMessageEntry
 from vibe.app_server.protocol import (
@@ -50,6 +54,44 @@ async def test_session_start_returns_the_attached_public_session(
     assert (
         backend_contract_session.state.session.id == backend_contract_session.session_id
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("needs_catalog", [False, True])
+async def test_session_start_builds_hook_catalog_on_demand(
+    backend_contract_host: AppServerHost,
+    monkeypatch: pytest.MonkeyPatch,
+    needs_catalog: bool,
+) -> None:
+    build_instructions = _runtime._build_unified_system_instructions
+    compile_hooks = harness.compile_foreign_hooks
+    builds = 0
+    builds_at_hook_compile: list[int] = []
+
+    def record_build(*args: Any, **kwargs: Any) -> str:
+        nonlocal builds
+        builds += 1
+        return build_instructions(*args, **kwargs)
+
+    def record_compile(
+        definitions: Sequence[harness.ForeignHookDefinition],
+        *,
+        tool_catalog: Callable[[], object] | None = None,
+    ) -> harness.CompiledHooks:
+        builds_at_hook_compile.append(builds)
+        if needs_catalog:
+            assert tool_catalog is not None
+            assert tool_catalog()
+        return compile_hooks(definitions, tool_catalog=tool_catalog)
+
+    monkeypatch.setattr(_runtime, "_build_unified_system_instructions", record_build)
+    monkeypatch.setattr(harness, "compile_foreign_hooks", record_compile)
+    session = await backend_contract_host.open_session()
+    try:
+        assert builds_at_hook_compile == [0]
+        assert builds >= 1
+    finally:
+        await session.close()
 
 
 @pytest.mark.asyncio

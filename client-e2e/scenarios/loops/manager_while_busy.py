@@ -23,4 +23,4 @@ timeline: Timeline = [
 ]
 
 screen_contains = ("Loops", "PR watch #42", "Esc close")
-screen_excludes = ("Slash commands cannot be queued", "Queued")
+screen_excludes = ("cannot be queued", "Queued")

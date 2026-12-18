@@ -17,9 +17,7 @@ handshake = {
 }
 client_args = CLIENT_ARGS
 request_methods = REQUEST_METHODS
-screen_contains = (
-    "Slash commands cannot be queued — wait for the current job to finish.",
-)
+screen_contains = ("/cd cannot be queued — wait for the current job to finish.",)
 screen_excludes = ("Moved to",)
 
 timeline: Timeline = ["/cd alpha\r"]

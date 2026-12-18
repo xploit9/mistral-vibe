@@ -36,6 +36,7 @@ from vibe.app_server._admin_config import (
     OrgConfigReport,
     OrgConfigSource,
 )
+from vibe.app_server._advisor import ADVISOR_GUIDANCE, advisor_profile
 from vibe.app_server._agent_types import (
     AgentToolCatalogue,
     AgentToolsFactory,
@@ -43,8 +44,8 @@ from vibe.app_server._agent_types import (
     ResolvedAgentTypes,
     agent_file_issues,
     resolve_agent_types,
+    session_agent_type_sources,
     workspace_agent_rejections,
-    workspace_agent_types,
 )
 from vibe.app_server._cached_layers import (
     OIDC_TENANT_UNRESOLVED,
@@ -219,7 +220,7 @@ from vibe.core.hooks.models import (
     HookType,
     RuntimeHookDefinition,
 )
-from vibe.core.llm.completion import CompletionTransport
+from vibe.core.llm.completion import CompletionTransport, completion_pricing
 from vibe.core.llm.utility_completion import (
     ensure_utility_models_probed,
     select_utility_model,
@@ -463,6 +464,17 @@ _PROCESS_END_WAKE_INSTRUCTIONS = (
     " the turn the process's end starts. This overrides the Background processes"
     " instruction to call `wait`."
 )
+_DELEGATION_INSTRUCTIONS = """\
+## Delegation in Vibe
+
+Honor requests to work solo. Keep small or dependent tasks in the main session.
+Use a declared read-only agent such as Vibe's bundled `explore` for broad
+codebase investigation when one is available. Give each subagent a clear
+objective and expected result. Assign non-overlapping edit scopes when
+delegating changes. Verify subagent results in the main session before
+delivering the work.
+"""
+
 
 _DESKTOP_FILE_LINK_INSTRUCTIONS = """\
 ## Local Desktop file references
@@ -565,7 +577,7 @@ def _growthbook_model_system_prompt(
     return None
 
 
-def _build_unified_system_instructions(  # noqa: PLR0913 - one input per prompt section
+def _build_unified_system_instructions(  # noqa: PLR0913, PLR0915 - one input per prompt section
     config: VibeConfigSchema,
     harness_files: HarnessFilesManager,
     *,
@@ -587,6 +599,7 @@ def _build_unified_system_instructions(  # noqa: PLR0913 - one input per prompt 
     model: ModelConfig | None = None,
     apply_shell_guidance: bool = True,
     workspace_assets: WorkspaceAssetsCache | None = None,
+    advisor_available: bool = False,
 ) -> str:
     """The session's system instructions.
 
@@ -654,6 +667,10 @@ def _build_unified_system_instructions(  # noqa: PLR0913 - one input per prompt 
         )
         if process_end_wake:
             text = f"{text}\n\n{_PROCESS_END_WAKE_INSTRUCTIONS}"
+        if base is None and config.enable_subagents:
+            text = f"{text}\n\n{_DELEGATION_INSTRUCTIONS.strip()}"
+        if advisor_available:
+            text = f"{text}\n\n{ADVISOR_GUIDANCE.strip()}"
         if local_desktop:
             text = f"{text}\n\n{_DESKTOP_FILE_LINK_INSTRUCTIONS.strip()}"
         if todo_plan:
@@ -682,6 +699,8 @@ def _build_unified_system_instructions(  # noqa: PLR0913 - one input per prompt 
             apply_shell_guidance,
             local_desktop,
             process_end_wake,
+            config.enable_subagents,
+            advisor_available,
             todo_plan,
             extra,
             config.include_commit_signature,
@@ -1050,6 +1069,7 @@ if TYPE_CHECKING:
     from mistralai_vibe_local_harness.vibe.completion_profile import ModelFacts
     from mistralai_vibe_local_harness.vibe.plugins import DeclaredCompletionRoute
     from vibe.app_server._account import AccountGateway
+    from vibe.app_server._advisor_nudge import AdvisorSessions
     from vibe.app_server._agent_socket import AgentSocketMount
     from vibe.app_server._identity import IdentityGateway
     from vibe.app_server._left_turns import (
@@ -1634,6 +1654,8 @@ class HarnessProcess:
         # every session of this process: a Host-global builtin pre_agent hook
         # hands it over.
         self.session_start_contexts = SessionStartContexts()
+        # Which open main sessions have an advisor, for the Host-global nudge hook.
+        self.advisor_sessions: AdvisorSessions = {}
         self.mcp_authentication = services.mcp_authentication
         self.mcp_catalog = MCPCatalogService(
             self.mcp_authentication,
@@ -1674,6 +1696,10 @@ class HarnessProcess:
             # handler map, or it surfaces public hook-run notices. The
             # matching binding is merged into every session's compiled
             # hooks at context build (see merge_agents_md_hook).
+            from vibe.app_server._advisor_nudge import (
+                ADVISOR_NUDGE_BINDING_ID,
+                advisor_nudge_hook,
+            )
             from vibe.app_server._agents_md_hooks import agents_md_hook_handlers
 
             try:
@@ -1685,6 +1711,12 @@ class HarnessProcess:
                             **builtin_hooks.pre_agent_turn,
                             SESSION_START_CONTEXT_BINDING_ID: session_start_context_handler(
                                 self.session_start_contexts
+                            ),
+                        },
+                        post_tool_call={
+                            **builtin_hooks.post_tool_call,
+                            ADVISOR_NUDGE_BINDING_ID: advisor_nudge_hook(
+                                self.advisor_sessions
                             ),
                         },
                     )
@@ -2351,7 +2383,6 @@ class HarnessProcess:
         from mistralai_vibe_local_harness.vibe import (
             FILE_SYSTEM,
             CompiledHooks,
-            CompletionPricing,
             HelperCrashCount,
             LocalModelRoute,
             LocalRuntimeAdapterConfig,
@@ -2363,6 +2394,7 @@ class HarnessProcess:
             sandbox_path,
             tool_catalog_for_config,
         )
+        from vibe.app_server._advisor_nudge import merge_advisor_nudge_hook
         from vibe.app_server._agents_md_hooks import (
             merge_agents_md_hook,
             register_access_roots,
@@ -2431,16 +2463,6 @@ class HarnessProcess:
             if options.max_session_tokens is not None or options.max_price is not None
             else None
         )
-
-        def completion_pricing(model: ModelConfig) -> CompletionPricing:
-            # Every route carries its model's price, budgeted or not: a rebuild
-            # whose options lack ``max_price`` (a relocation, say) may adopt a
-            # priced budget. A price of 0, the default, is a free model.
-            return CompletionPricing(
-                input_per_million=model.input_price,
-                output_per_million=model.output_price,
-                cached_input_per_million=model.cached_input_price,
-            )
 
         config_orchestrator = session_config.config_orchestrator
         harness_files = session_config.harness_files
@@ -3012,6 +3034,7 @@ class HarnessProcess:
             *,
             session_spawn: tuple[SpawnModel, ...] | None,
             web_fetch: bool,
+            advisor: bool = False,
         ) -> list[RustToolGroupDefinition]:
             if not caps.declared_tool_groups:
                 return []
@@ -3019,6 +3042,7 @@ class HarnessProcess:
                 available_tools,
                 enabled_tools=config.enabled_tools,
                 disabled_tools=config.disabled_tools,
+                advisor=advisor,
                 session_spawn=session_spawn,
                 session_peers=session_peers is not None,
                 enter_worktree=agent_worktrees,
@@ -3189,8 +3213,11 @@ class HarnessProcess:
             )
 
             plugin_agents = session_plugins.materialized.resolution.agents
+            advisor = advisor_profile(config)
             if capabilities.subagents:
-                workspace_types = workspace_agent_types(agent_view)
+                workspace_types = session_agent_type_sources(
+                    agent_view, advisor=advisor
+                )
                 # Only definitions and issues are read here; profiles (including
                 # inherited per-model instructions) are bound by ``plugin_provider``.
                 agent_types = resolve_agent_types(
@@ -3209,6 +3236,13 @@ class HarnessProcess:
                 agent_types = ResolvedAgentTypes(
                     definitions=(), profiles=(), issues=(), permission_resolvers={}
                 )
+            # The advisor runs as a declared agent type: offer it only once it is bound.
+            advisor_bound = advisor is not None and any(
+                profile.agent_type == advisor.name
+                and profile.profile_path == str(advisor.source_path)
+                for profile in agent_types.profiles
+            )
+            advisor_binding_ok = advisor is None or advisor_bound
 
             session_spawn = (
                 spawn_models(config, credentials=self.credentials)
@@ -3231,6 +3265,7 @@ class HarnessProcess:
                 capabilities,
                 session_spawn=session_spawn,
                 web_fetch=web_fetch_source == "local",
+                advisor=advisor_bound,
             )
             smart_approve_slot = SmartApproveSlot(
                 lambda: ClassifierRoute(
@@ -3328,6 +3363,7 @@ class HarnessProcess:
                                     LOCAL_CONTEXT_CAPABILITIES,
                                     session_spawn=session_spawn,
                                     web_fetch=web_fetch_source == "local",
+                                    advisor=advisor_bound,
                                 ),
                                 own_groups,
                             )
@@ -3360,6 +3396,7 @@ class HarnessProcess:
                     auto_approve=options.auto_approve,
                     compaction_threshold=model_facts.agent.compaction_threshold,
                     credentials=self.credentials,
+                    advisor_binding_ok=advisor_binding_ok,
                 ),
                 skill_payloads=skills.payloads,
                 registry_versions=skills.registry_versions,
@@ -3393,6 +3430,7 @@ class HarnessProcess:
                         surface=surface,
                         base=options.system_prompt or profile_prompt,
                         loadable_skills=loadable_skill_names,
+                        advisor_available=advisor is not None and advisor_binding_ok,
                         extra=active_profile.instructions,
                         sandbox_workspace=sandbox_workspace,
                         sandbox_roots=sandbox_roots,
@@ -3687,7 +3725,7 @@ class HarnessProcess:
                 tool_catalog=lambda: tool_catalog_for_config(core_config_json),
             )
             hooks = merge_client_hooks(hooks, session_client_hooks)
-            hooks = merge_agents_md_hook(hooks)
+            hooks = merge_advisor_nudge_hook(merge_agents_md_hook(hooks))
             scoped_post_agent_hooks, main_post_agent_hooks = _post_agent_hook_counts(
                 hook_result, plugin_hooks, session_client_hooks
             )
@@ -3768,6 +3806,7 @@ class HarnessProcess:
             client_hook_fail_open_count=client_hook_fail_open_count,
             session_hooks=session_hooks,
             session_start_contexts=self.session_start_contexts,
+            advisor_sessions=self.advisor_sessions,
             mcp_catalog=mcp_catalog,
             mcp_authorization_provider=self.mcp_authentication,
             mcp_authentication=self.mcp_authentication,
@@ -4014,7 +4053,11 @@ class HarnessProcess:
             installed_roots={},
             agent_tools=agent_tools,
             agent_types=(
-                (lambda: workspace_agent_types(agents))
+                (
+                    lambda: session_agent_type_sources(
+                        agents, advisor=advisor_profile(config)
+                    )
+                )
                 if agent_tools is not None and agents is not None
                 else None
             ),
@@ -4209,7 +4252,10 @@ class HarnessProcess:
             builtin_plugin_roots=self._builtin_plugin_roots,
             # Read per bind for the same reason as the catalogue above: an
             # agent file edited mid-session reaches the next bind.
-            agent_types=lambda: workspace_agent_types(agents),
+            agent_types=lambda: session_agent_type_sources(
+                agents,
+                advisor=advisor_profile(session_config.config_orchestrator.config),
+            ),
             agent_rejections=lambda: workspace_agent_rejections(agents),
             sandbox_skills=self._sandbox_skills,
             client_tool_groups=self._client_tool_groups,
@@ -4745,6 +4791,7 @@ def build_unified_runtime_snapshot(
     auto_approve: bool = False,
     compaction_threshold: int | None = None,
     credentials: PlatformCredentialFactory | None = None,
+    advisor_binding_ok: bool = True,
 ) -> RuntimeSnapshot:
     """Project the layered config into the runtime state the client observes.
 
@@ -4764,6 +4811,13 @@ def build_unified_runtime_snapshot(
         *issues,
         *(ConfigIssue(file="", message=warning) for warning in agents.restore_warnings),
     ]
+    if not advisor_binding_ok:
+        runtime_issues.append(
+            ConfigIssue(
+                file="advisor_model",
+                message="The advisor profile 'vibe-advisor' could not be bound in this session.",
+            )
+        )
     if auto_approve and not config.enable_auto_approve:
         runtime_issues.append(
             ConfigIssue(
@@ -4787,6 +4841,7 @@ def build_unified_runtime_snapshot(
         config=project_config_view(
             config,
             active_model_pinned=active_model_is_pinned(config_orchestrator),
+            advisor_binding_ok=advisor_binding_ok,
             image_fallback=True,
             credentials=credentials,
         ),

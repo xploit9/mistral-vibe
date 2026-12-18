@@ -71,7 +71,7 @@ def exec_rust_cli(
     if invocation:
         env[_INVOCATION_BIN_ENV] = invocation
     binary = _rust_cli_binary()
-    bundled = binary == _BUNDLED_BIN
+    bundled = binary.parent == _BUNDLED_BIN.parent
     selected = _app_server_env(env, app_server_cmd, bundled=bundled)
     if app_server_cmd is None:
         selected.update(_shared_build_env(env, bundled=bundled))
@@ -149,6 +149,10 @@ def installed_rust_cli_binary() -> Path | None:
 
 
 def _rust_cli_binary() -> Path:
+    if sys.platform == "win32" and os.environ.get("ORCA_TERMINAL_HANDLE"):
+        orca_binary = _BUNDLED_BIN.with_name("vibe.exe")
+        if orca_binary.is_file():
+            return orca_binary
     # The file the shared app server accepts as this build's CLI: one lookup.
     if (binary := installed_rust_cli_binary()) is not None:
         return binary

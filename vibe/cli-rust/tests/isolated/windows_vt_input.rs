@@ -6,7 +6,7 @@ use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 
 use crate::common::self_exec::self_command;
-use vibe_rs::platform::{disable_vt_input, keep_key_records, restore_vt_input};
+use vibe_rs::platform::{configure_vt_input, keep_input_mode, restore_vt_input};
 use windows_sys::Win32::System::Console::{
     GetConsoleMode, SetConsoleMode, ENABLE_VIRTUAL_TERMINAL_INPUT,
 };
@@ -35,6 +35,7 @@ fn vt_input(input: &File) -> bool {
 fn vt_input_stays_off_while_owned_and_is_restored() {
     let output = self_command(&test_name!("helper_vt_input_in_new_console"))
         .creation_flags(CREATE_NEW_CONSOLE)
+        .env_remove("ORCA_TERMINAL_HANDLE")
         .output()
         .expect("run helper in its own console");
     assert!(
@@ -55,19 +56,19 @@ fn helper_vt_input_in_new_console() {
         .expect("open console input");
     turn_vt_input_on(&input);
 
-    let was_on = disable_vt_input();
-    assert!(was_on);
+    let changed = configure_vt_input();
+    assert!(changed);
     assert!(!vt_input(&input));
 
     turn_vt_input_on(&input);
-    keep_key_records();
+    keep_input_mode();
     assert!(
         !vt_input(&input),
         "another process turned VT input on mid-session"
     );
 
-    restore_vt_input(was_on);
+    restore_vt_input(changed);
     assert!(vt_input(&input));
-    keep_key_records();
+    keep_input_mode();
     assert!(vt_input(&input), "released consoles keep their mode");
 }

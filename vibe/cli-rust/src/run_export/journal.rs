@@ -2,10 +2,13 @@
 //! directory.
 
 use std::ffi::OsStr;
+use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use super::model::RunExport;
 use super::redact::redact_metadata_config;
+use super::run_claim::{verify_run_claim, RUN_CLAIM_FILENAME};
 use super::{EXPORT_FILENAME, JOURNAL_DIRNAME, METADATA_FILENAME, SUBAGENTS_DIRNAME};
 
 /// Partial-write files the session writer can leave behind. They hold
@@ -16,32 +19,44 @@ const ATOMIC_WRITE_SUFFIX: &str = ".tmp";
 const ATOMIC_WRITE_HEX_LEN: usize = 16;
 const UNREADABLE_METADATA_PREFIX: &str = "meta.json.unreadable-";
 
-/// Write the export atomically: stage then rename.
-pub fn write_run_export(output_dir: &Path, export: &RunExport) -> std::io::Result<PathBuf> {
-    std::fs::create_dir_all(output_dir)?;
-    let path = output_dir.join(EXPORT_FILENAME);
-    let staged = output_dir.join(format!(".{EXPORT_FILENAME}.tmp"));
-    let json = serde_json::to_string_pretty(export)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    std::fs::write(&staged, format!("{json}\n"))?;
-    replace_file(&staged, &path)?;
-    Ok(path)
+/// Check ownership before copying journals or publishing the export.
+pub fn check_export_destination(dir: &Path, run_id: Option<&str>) -> io::Result<()> {
+    let name = match run_id {
+        Some(id) => {
+            verify_run_claim(dir, id)?;
+            EXPORT_FILENAME
+        }
+        None => RUN_CLAIM_FILENAME,
+    };
+    match fs::symlink_metadata(dir.join(name)) {
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "run claim or export already exists",
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
-/// Rename a staged file over its destination, replacing it, which `fs::rename`
-/// does not do on Windows. The staged file is complete before the old one goes.
-fn replace_file(staged: &Path, path: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        std::fs::rename(staged, path)
+/// Write the export atomically, with no replacement for a claimed run.
+pub fn write_run_export(output_dir: &Path, export: &RunExport) -> io::Result<PathBuf> {
+    fs::create_dir_all(output_dir)?;
+    let path = output_dir.join(EXPORT_FILENAME);
+    let mut staged = tempfile::NamedTempFile::new_in(output_dir)?;
+    serde_json::to_writer_pretty(&mut staged, export)?;
+    staged.write_all(b"\n")?;
+    check_export_destination(output_dir, export.run_id.as_deref())?;
+    if export.run_id.is_some() {
+        staged.as_file().sync_all()?;
+        staged
+            .persist_noclobber(&path)
+            .map_err(|error| error.error)?;
+        #[cfg(unix)]
+        fs::File::open(output_dir)?.sync_all()?;
+    } else {
+        staged.persist(&path).map_err(|error| error.error)?;
     }
-    #[cfg(not(unix))]
-    {
-        if path.exists() {
-            std::fs::remove_file(path)?;
-        }
-        std::fs::rename(staged, path)
-    }
+    Ok(path)
 }
 
 /// Copy a session directory into the output directory; returns its name there.

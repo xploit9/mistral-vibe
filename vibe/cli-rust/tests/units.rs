@@ -288,6 +288,8 @@ mod jump_to_bottom;
 mod key_burst;
 #[path = "units/launch.rs"]
 mod launch;
+#[path = "units/launch_file.rs"]
+mod launch_file;
 #[path = "units/linked_lines_gaps.rs"]
 mod linked_lines_gaps;
 #[path = "units/list_nav.rs"]
@@ -576,6 +578,8 @@ mod rpc_contract;
 mod rpc_error_frame;
 #[path = "units/rpc_error_session_busy.rs"]
 mod rpc_error_session_busy;
+#[path = "units/run_claim.rs"]
+mod run_claim;
 #[path = "units/run_export.rs"]
 mod run_export;
 #[path = "units/run_export_subagents.rs"]
@@ -804,6 +808,8 @@ mod trust_folder_margin;
 mod trust_folder_selection;
 #[path = "units/trust_folder_small_terminal.rs"]
 mod trust_folder_small_terminal;
+#[path = "units/verification_policy.rs"]
+mod verification_policy;
 #[path = "units/whats_new_dismiss.rs"]
 mod whats_new_dismiss;
 #[path = "units/worktree.rs"]

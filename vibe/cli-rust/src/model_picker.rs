@@ -1,7 +1,4 @@
-//! `/model` picker state: a leading Default
-//! (unpinned) row plus one row per configured model, current row marked, no live
-//! preview. A `/` fuzzy filter narrows the rows. A pick chains straight into
-//! `/thinking`, which writes both at once.
+//! Searchable `/model` and `/advisor` picker with a leading Default or Off row.
 
 use std::sync::Arc;
 
@@ -18,10 +15,12 @@ use crate::selection::RegionId;
 use crate::server::Client;
 use crate::thinking_picker::{self, ModelPick};
 
+mod advisor;
 mod catalog_check;
 mod locked;
 mod rows;
 mod snapshot;
+pub use advisor::{advisor_alias, command as advisor_command};
 pub use catalog_check::CHECKING_LABEL;
 pub use locked::{copy_link as copy_upgrade_link, UPGRADE_TO_USE_LABEL};
 pub use locked::{highlighted as highlighted_locked, note, Offer, OPENING_NOTE, SWITCH_KEY_NOTE};
@@ -33,15 +32,33 @@ pub const UNPINNED_ACTIVE_MODEL: &str = "";
 
 /// Label of the Default row, and its search text.
 pub const DEFAULT_LABEL: &str = "Default";
+/// Label of the advisor's disabled row, and its search text.
+pub const OFF_LABEL: &str = "Off";
 /// Row shown when the filter matches nothing.
 pub const NO_MATCHES_LABEL: &str = "No matching models";
 /// Heading of the models whose provider key is missing, listed last.
 pub const NEEDS_API_KEY_LABEL: &str = "Add an API key to use";
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Model,
+    Advisor,
+}
+
+impl Mode {
+    pub fn default_label(self) -> &'static str {
+        match self {
+            Self::Model => DEFAULT_LABEL,
+            Self::Advisor => OFF_LABEL,
+        }
+    }
+}
+
 /// One visible row of the picker.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Row {
-    /// The unpinned Default entry.
+    /// The unpinned Default entry or the advisor's Off entry.
     Default,
     /// A model of `ModelPicker::models`.
     Model(usize),
@@ -70,6 +87,12 @@ impl Row {
 pub enum Event {
     /// Runtime returned by `config/write`.
     Written(Value),
+    /// Answer to an advisor write, with the requested alias and scope.
+    AdvisorWritten {
+        response: Value,
+        requested: String,
+        scope: Scope,
+    },
     /// The write failed; the message names the field and the server's reason.
     Failed(String),
     /// The catalog check opening the picker answered, whatever its outcome.
@@ -80,6 +103,11 @@ pub enum Event {
 pub fn apply_event(app: &mut App, event: Event) {
     match event {
         Event::Written(runtime) => event_handler::apply_runtime_value(app, &runtime),
+        Event::AdvisorWritten {
+            response,
+            requested,
+            scope,
+        } => advisor::written(app, &response, &requested, scope),
         Event::Failed(message) => crate::notices::inline(app, Severity::Error, &message),
         Event::Checked => {
             app.model_picker.checks_in_flight = app.model_picker.checks_in_flight.saturating_sub(1);
@@ -87,8 +115,8 @@ pub fn apply_event(app: &mut App, event: Event) {
     }
 }
 
-/// Pick the highlighted model, asking first for its missing provider key over the open picker;
-/// a locked model is never picked.
+/// Apply an advisor pick at once; otherwise pick the highlighted model, asking first for its
+/// missing provider key over the open picker. A locked model is never picked.
 pub fn select(app: &mut App, client: &Arc<Client>, scope: Scope) {
     if locked::select(app, scope) {
         return;
@@ -96,6 +124,10 @@ pub fn select(app: &mut App, client: &Arc<Client>, scope: Scope) {
     let Some(alias) = selected_alias(app) else {
         return;
     };
+    if app.model_picker.mode == Mode::Advisor {
+        cancel(app);
+        return advisor::commit(app, client, &alias, scope);
+    }
     let then = Then::Pick {
         scope,
         alias: alias.clone(),
@@ -145,17 +177,24 @@ fn target_of(app: &App, alias: &str) -> String {
 /// Open the picker highlighted on the current choice, and check the catalog
 /// for models a plan upgrade unlocked.
 pub fn open(app: &mut App, client: &Arc<Client>) {
+    open_mode(app, client, Mode::Model);
+}
+
+fn open_mode(app: &mut App, client: &Arc<Client>, mode: Mode) {
+    app.model_picker.mode = mode;
     app.model_picker.search = search_field::Search::default();
     app.model_picker.list = crate::option_list::OptionList::new(current_index(app));
     app.model_picker.open = true;
     app.model_picker.opened_upgrade = None;
     app.model_picker.rendered_upsells.clear();
-    crate::model_selection::opened(app, crate::model_selection::Picker::Model);
+    if mode == Mode::Model {
+        crate::model_selection::opened(app, crate::model_selection::Picker::Model);
+    }
     locked::rendered(app);
     catalog_check::start(app, client);
 }
 
-/// Pre-selected row: the current choice's row, else `0` (Default).
+/// Pre-selected row: the current choice's row, else the leading row.
 fn current_index(app: &App) -> usize {
     let current = current_row(app);
     rows(app)
@@ -164,14 +203,18 @@ fn current_index(app: &App) -> usize {
         .unwrap_or(0)
 }
 
-/// The current choice's row: Default when unpinned, else the pinned model's, locked or not.
+/// The current choice's row in the open mode: Default (or Off) when unset, else the model's, locked or not.
 pub fn current_row(app: &App) -> Option<Row> {
     let picker = &app.model_picker;
-    if !picker.is_pinned {
-        return Some(Row::Default);
-    }
-    let index =
-        |models: &[ModelOption]| models.iter().position(|m| m.alias == picker.current_model);
+    let alias = match picker.mode {
+        Mode::Model if !picker.is_pinned => return Some(Row::Default),
+        Mode::Model => picker.current_model.as_str(),
+        Mode::Advisor => match picker.advisor_model.as_deref()? {
+            "" => return Some(Row::Default),
+            alias => alias,
+        },
+    };
+    let index = |models: &[ModelOption]| models.iter().position(|m| m.alias == alias);
     index(&picker.models)
         .map(Row::Model)
         .or_else(|| index(&picker.locked).map(Row::Locked))
@@ -185,7 +228,7 @@ pub fn navigate(app: &mut App, down: bool) {
     });
 }
 
-/// The alias to persist for the highlighted row (`""` for Default); none on the no-match note.
+/// Alias for the highlighted row (`""` for Default or Off); none on the no-match note.
 pub fn selected_alias(app: &App) -> Option<String> {
     match rows(app).get(app.model_picker.list.selected())? {
         Row::Model(i) => Some(app.model_picker.models[*i].alias.clone()),

@@ -192,7 +192,7 @@ async fn a_second_compact_is_refused_while_one_is_queued() {
 
     assert_eq!(wired.app.chat_input.full_text(), "/compact again");
     assert!(notice_text(&wired.app)
-        .is_some_and(|text| text.starts_with("Slash commands cannot be queued")));
+        .is_some_and(|text| text.starts_with("/compact cannot be queued")));
 }
 
 #[tokio::test]
@@ -345,7 +345,7 @@ async fn compact_is_refused_while_a_goal_runs() {
     assert!(!vibe_rs::commands::compact_queue::is_queued(&wired.app));
     assert_eq!(wired.app.chat_input.full_text(), "/compact");
     assert!(notice_text(&wired.app)
-        .is_some_and(|text| text.starts_with("Slash commands cannot be queued")));
+        .is_some_and(|text| text.starts_with("/compact cannot be queued")));
 }
 
 #[tokio::test]

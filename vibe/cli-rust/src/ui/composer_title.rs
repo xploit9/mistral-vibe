@@ -1,4 +1,4 @@
-//! The composer's top-border title: the active model, its thinking level muted, then the agent and approval policy.
+//! The composer's top-border title: the active model, its thinking level and advisor muted, then the agent and approval policy.
 
 use ratatui::layout::Rect;
 use ratatui::style::Color;
@@ -38,7 +38,8 @@ pub struct Title {
     pub mode: (u16, u16),
 }
 
-/// ` mistral-medium-3.5[high] · reviewer · accept edits ─`, narrowing the model first: no thinking level, an elided name, then none; navigation mode's letters lead each target.
+/// ` mistral-medium-3.5[high] · advisor mistral-large-4-0 · reviewer · accept edits ─`, narrowing the model first: the advisor's name,
+/// the advisor, the thinking level, an elided name, then none; navigation mode's letters lead each target.
 pub fn title(app: &App, width: u16) -> Title {
     let letter = |chrome| super::rail::chrome_letter(app, chrome);
     let cells = |span: &Option<Span>| span.as_ref().map_or(0, Span::width);
@@ -67,21 +68,39 @@ pub fn title(app: &App, width: u16) -> Title {
     let room = (width as usize).saturating_sub(2);
     let sep = if mode_width == 0 { "" } else { SEP };
     let fixed = 1 + mode_width + 1 + cells(&model_letter);
+    let advisor = app
+        .model_picker
+        .advisor_model
+        .as_deref()
+        .filter(|alias| !alias.is_empty());
     let forms = [
-        (name.to_owned(), thinking),
-        (name.to_owned(), ""),
-        (ellipsize(name, MODEL_FLOOR), ""),
+        (
+            name.to_owned(),
+            thinking,
+            advisor.map(|alias| format!("advisor {alias}")),
+        ),
+        (
+            name.to_owned(),
+            thinking,
+            advisor.map(|_| "advisor".to_owned()),
+        ),
+        (name.to_owned(), thinking, None),
+        (name.to_owned(), "", None),
+        (ellipsize(name, MODEL_FLOOR), "", None),
     ];
     let chosen = forms
         .into_iter()
-        .filter(|(name, _)| !name.is_empty())
-        .find(|(name, thinking)| {
-            fixed + name.width() + thinking_cells(thinking) + sep.width() <= room
+        .filter(|(name, ..)| !name.is_empty())
+        .find(|(name, thinking, advisor)| {
+            let advisor = advisor
+                .as_ref()
+                .map_or(0, |label| SEP.width() + label.width());
+            fixed + name.width() + thinking_cells(thinking) + advisor + sep.width() <= room
         });
     let mut spans = vec![Span::raw(" ")];
     let mut model_cells = (1, 0);
     let mut thinking_width = 0;
-    if let Some((name, thinking)) = chosen {
+    if let Some((name, thinking, advisor)) = chosen {
         model_cells.1 = (cells(&model_letter) + name.width() + thinking_cells(thinking)) as u16;
         spans.extend(model_letter);
         spans.push(Span::styled(name, theme::text(theme::foreground())));
@@ -91,6 +110,10 @@ pub fn title(app: &App, width: u16) -> Title {
                 spans.extend([Span::raw(" "), letter]);
             }
             spans.push(Span::styled(thinking.to_owned(), theme::muted_style()));
+        }
+        if let Some(label) = advisor {
+            spans.push(Span::styled(SEP, theme::muted_style()));
+            spans.push(Span::styled(label, theme::muted_style()));
         }
         if mode_width == 0 {
             spans.push(Span::raw(" "));

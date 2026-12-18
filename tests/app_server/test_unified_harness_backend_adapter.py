@@ -8442,9 +8442,12 @@ async def test_smart_approve_mode_sets_gated_tools_to_classify(
     # Provided/MCP tools are gated by the classifier under smart approve too.
     assert adapter_config.provided_tool_mode == "classify"
     # The mode contributes no binding of its own, and `hooks.bindings` carries only
-    # the builtins: the lazy AGENTS.md injection (whose handler rides the
-    # Host-global registry instead) plus the user's.
-    assert [binding.id for binding in context.hooks.bindings] == ["builtin:agents_md"]
+    # the builtins: the lazy AGENTS.md injection and the advisor nudge (whose
+    # handlers ride the Host-global registry instead) plus the user's.
+    assert [binding.id for binding in context.hooks.bindings] == [
+        "builtin:agents_md",
+        "builtin:advisor_nudge",
+    ]
 
 
 @pytest.mark.asyncio
@@ -13964,7 +13967,7 @@ async def test_unified_bind_runs_each_subagent_on_the_model_its_profile_selects(
     assert derivation.runtime.issues == []
     assert sorted(
         agent.name for agent in derivation.core_config.capabilities.agent_types
-    ) == ["coder", "reviewer"]
+    ) == ["coder", "explore", "reviewer"]
     routes = {
         profile.agent_type: profile.completion for profile in projection.agent_profiles
     }
@@ -14174,7 +14177,11 @@ async def test_unified_bind_sends_a_subagent_to_the_sessions_own_provider_endpoi
         RestoredPlugins(snapshot=None, checkouts={}), session_id="session-1"
     )
 
-    (profile,) = projection.agent_profiles
+    profile = next(
+        profile
+        for profile in projection.agent_profiles
+        if profile.agent_type == "coder"
+    )
     assert profile.completion is not None
     assert profile.completion.provider is not None
     assert profile.completion.provider.base_url == "http://127.0.0.1:8080/v1"
@@ -14211,7 +14218,9 @@ async def test_unified_runtime_reports_a_subagent_on_a_provider_the_session_lack
 
     derivation = await asyncio.to_thread(context.derive, UnifiedSessionSettings())
 
-    assert derivation.core_config.capabilities.agent_types == []
+    assert [
+        agent.name for agent in derivation.core_config.capabilities.agent_types
+    ] == ["explore"]
     (issue,) = derivation.runtime.issues
     assert issue.file == str(agent)
     assert "Provider 'local' for model 'local-coder' not found" in issue.message
@@ -14302,7 +14311,9 @@ async def test_unified_runtime_reports_a_subagent_whose_model_is_not_allowed(
 
     derivation = await asyncio.to_thread(context.derive, UnifiedSessionSettings())
 
-    assert derivation.core_config.capabilities.agent_types == []
+    assert [
+        agent.name for agent in derivation.core_config.capabilities.agent_types
+    ] == ["explore"]
     (issue,) = derivation.runtime.issues
     assert issue.file == str(agent)
     assert (
@@ -14352,7 +14363,9 @@ async def test_unified_runtime_keeps_an_admin_allowlist_over_a_subagents_own(
 
     derivation = await asyncio.to_thread(context.derive, UnifiedSessionSettings())
 
-    assert derivation.core_config.capabilities.agent_types == []
+    assert [
+        agent.name for agent in derivation.core_config.capabilities.agent_types
+    ] == ["explore"]
     (issue,) = derivation.runtime.issues
     assert issue.file == str(agent)
     assert "is excluded by allowed_models" in issue.message
@@ -14390,7 +14403,7 @@ async def test_unified_runtime_warns_about_a_subagent_model_key_it_does_not_read
     assert [
         agent_type.name
         for agent_type in derivation.core_config.capabilities.agent_types
-    ] == ["reviewer"]
+    ] == ["reviewer", "explore"]
     assert any("declares 'model'" in record.getMessage() for record in caplog.records)
 
 
@@ -14435,7 +14448,7 @@ async def test_unified_runtime_reports_rejected_subagents_and_hands_them_to_the_
         str(unloadable),
         str(oversized),
     ]
-    assert projection.agent_profiles == ()
+    assert [profile.agent_type for profile in projection.agent_profiles] == ["explore"]
     assert sorted(projection.rejected_agent_types, key=lambda r: r.agent_type) == [
         RejectedAgentType(
             agent_type="auditor",
@@ -16493,7 +16506,7 @@ async def test_a_project_subagent_reaches_the_core_configuration(
 
     # Assert
     advertised = derivation.core_config.capabilities.agent_types
-    assert [definition.name for definition in advertised] == ["reviewer"]
+    assert [definition.name for definition in advertised] == ["reviewer", "explore"]
     assert advertised[0].description == "Reviews a diff and reports what it found"
 
     # ...and survives the Host, which is what the model actually reads. Asserting
@@ -16504,7 +16517,7 @@ async def test_a_project_subagent_reaches_the_core_configuration(
         derivation.core_config, adapter_config=derivation.adapter_config
     )
     configured = host._resolved_subagents().template.capabilities.agent_types
-    assert [definition.name for definition in configured] == ["reviewer"]
+    assert [definition.name for definition in configured] == ["reviewer", "explore"]
 
 
 def test_unified_system_instructions_skip_agents_md_docs_when_context_is_disabled(
@@ -23426,6 +23439,111 @@ async def test_resume_compiles_hooks_against_the_session_cwd(tmp_path: Path) -> 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("rebind_fails", [False, True])
+async def test_a_session_resumed_mid_turn_takes_the_current_hooks_once_idle(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, rebind_fails: bool
+) -> None:
+    """*Prepare*: A session started under hook A, resumed under hook B the way a
+        session left mid-turn is (the resume does not rebind it).
+    *Do*: Start the next Turn.
+    *Assert*: The Core and the stored metadata now carry B; if the swap fails,
+        both keep A, the Turn still starts, and one warning says why.
+    """
+    vibe_runtime = pytest.importorskip("mistralai_vibe_local_harness.vibe")
+    from mistralai_vibe_local_harness.vibe import (
+        ForeignHookDefinition,
+        compile_foreign_hooks,
+    )
+    from mistralai_vibe_local_harness.vibe._host import UnifiedHarnessSessionBackendHost
+    from mistralai_vibe_local_harness.vibe._runtime import DurableSessionRuntime
+    from mistralai_vibe_local_harness.vibe._storage import UnifiedSessionStore
+    from vibe.app_server._unified_harness_backend_adapter import adapt_harness_host
+
+    def hooks(name: str) -> Any:
+        return compile_foreign_hooks(
+            [
+                ForeignHookDefinition(
+                    name=name, point="post_tool", command="true", source="project"
+                )
+            ],
+            tool_catalog=lambda: [],
+        )
+
+    hook_a, hook_b = hooks("a"), hooks("b")
+    config = build_test_vibe_config(
+        session_logging=SessionLoggingConfig(enabled=True, save_dir=str(tmp_path))
+    )
+
+    def host_with(compiled: Any) -> Any:
+        return adapt_harness_host(
+            vibe_runtime.create_harness_host(),
+            _test_session_runtime_builder(config, hooks=compiled),
+            session_hosts=NO_SESSION_HOSTS,
+            session_leases=SharedSessionLeases(),
+            listed_rows=ListedRows(),
+        )
+
+    def turn(session_id: str) -> TurnStartParams:
+        return TurnStartParams(
+            session_id=session_id, message=[TextContentBlock(text="hi")]
+        )
+
+    first = host_with(hook_a)
+    started = cast(Any, (await first.start(SessionStartParams())).backend)
+    session_id = started.session_id
+    await started.start_turn(turn(session_id))  # saves the session
+    await first.shutdown()
+
+    def bound_ids(bindings: Any) -> set[str]:
+        return {binding.id for binding in bindings or ()}
+
+    ids_a, ids_b = bound_ids(hook_a.bindings), bound_ids(hook_b.bindings)
+    assert ids_a and ids_b and not ids_a & ids_b
+    second = host_with(hook_b)
+    with contextlib.ExitStack() as stack:
+        # A left Turn is never rebound at resume: stand in for one.
+        stack.enter_context(
+            patch.object(
+                UnifiedHarnessSessionBackendHost,
+                "_rebind_hook_bindings",
+                lambda _self, _store, stored, _bindings: stored,
+            )
+        )
+        if rebind_fails:
+            stack.enter_context(
+                patch.object(
+                    DurableSessionRuntime,
+                    "rebind_hooks",
+                    AsyncMock(side_effect=RuntimeError("no swap")),
+                )
+            )
+        resumed = cast(
+            Any,
+            (await second.resume(SessionResumeParams(session_id=session_id))).backend,
+        )
+        runtime = resumed._session._runtime_for_host()
+        assert ids_a <= bound_ids(runtime.config.capabilities.hook_bindings)
+
+        await resumed.start_turn(turn(session_id))
+
+        kept, gone = (ids_a, ids_b) if rebind_fails else (ids_b, ids_a)
+        live = bound_ids(runtime.config.capabilities.hook_bindings)
+        assert kept <= live and not gone & live
+        assert bound_ids(resumed._session._hook_bindings()) == kept
+        await second.shutdown()
+
+    stored = UnifiedSessionStore(tmp_path, session_id).load()
+    assert bound_ids(stored.runtime_state.session_metadata.hook_bindings) == kept
+    if not rebind_fails:
+        core = stored.runtime_state.core_capabilities
+        assert core is not None
+        assert kept <= bound_ids(core.hook_bindings)
+        assert not gone & bound_ids(core.hook_bindings)
+    warnings = [r for r in caplog.records if "Kept the session's earlier" in r.message]
+    assert len(warnings) == (1 if rebind_fails else 0)
+
+
+@pytest.mark.asyncio
 async def test_pin_releases_pending_worktree_hold_when_context_rebuild_fails(
     tmp_path: Path,
 ) -> None:
@@ -23745,11 +23863,13 @@ async def test_unified_runtime_counts_the_hooks_the_session_compiled(
     assert derivation.runtime.hooks_count == 2
     # The count stands for hooks that actually bound, not files that parsed —
     # and it counts the *user's* hooks only. The builtin lazy AGENTS.md
-    # injection binds too, but its handler rides the Host-global registry.
+    # injection and the advisor nudge bind too, but their handlers ride the
+    # Host-global registry.
     assert [binding.id.rsplit(":", 1)[-1] for binding in context.hooks.bindings] == [
         "guard",
         "audit",
         "agents_md",
+        "advisor_nudge",
     ]
 
 

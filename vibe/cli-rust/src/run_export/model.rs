@@ -1,10 +1,12 @@
 //! The export's data models, following the app server's `run_export.py` contract.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::verification_policy::VerificationCheck;
 use crate::server::PublicTurn;
 
 /// The one taxonomy for how a headless run ended. Each maps to one process exit code:
@@ -12,6 +14,7 @@ use crate::server::PublicTurn;
 /// - 1: `UsageError`, `ConfigError`
 /// - 2: `InfrastructureFailure`
 /// - 3: `TurnLimit`, `TokenLimit`, `PriceLimit`, `Deadline`, `Terminated`, `Length`, `Refusal`
+///   or rejected output contracts (`VerificationFailed`, `InvalidResult`)
 /// - 4: `Aborted`, by the server on the other end of `--agent-socket`
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -27,6 +30,8 @@ pub enum RunOutcome {
     Terminated,
     Length,
     Refusal,
+    VerificationFailed,
+    InvalidResult,
     Aborted,
 }
 
@@ -42,7 +47,9 @@ impl RunOutcome {
             | Self::Deadline
             | Self::Terminated
             | Self::Length
-            | Self::Refusal => 3,
+            | Self::Refusal
+            | Self::VerificationFailed
+            | Self::InvalidResult => 3,
             Self::Aborted => 4,
         }
     }
@@ -62,6 +69,8 @@ impl std::fmt::Display for RunOutcome {
             Self::Terminated => "terminated",
             Self::Length => "length",
             Self::Refusal => "refusal",
+            Self::VerificationFailed => "verification_failed",
+            Self::InvalidResult => "invalid_result",
             Self::Aborted => "aborted",
         };
         f.write_str(s)
@@ -163,6 +172,59 @@ pub struct SubagentReport {
     pub session_dir: Option<PathBuf>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VerificationFreshness {
+    Matches,
+    Stale,
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerificationReceipt {
+    pub gate_id: String,
+    pub exit_status: Option<i32>,
+    pub command_definition_digest: String,
+    pub checked_tree_fingerprint: String,
+    pub checked_at: String,
+    pub freshness: VerificationFreshness,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalPolicy {
+    Ask,
+    AcceptEdits,
+    Smart,
+    Bypass,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalSource {
+    Config,
+    User,
+    Bypass,
+    Smart,
+    Never,
+    Headless,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalProvenance {
+    pub policy_at_snapshot: ApprovalPolicy,
+    pub execute: BTreeMap<ApprovalSource, u64>,
+    pub skip: BTreeMap<ApprovalSource, u64>,
+    pub filesystem_enforcement: Option<bool>,
+    pub network_enforcement: Option<bool>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct StructuredResult {
+    pub value: Value,
+}
+
 /// The full export written to `export.json`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RunExport {
@@ -179,6 +241,16 @@ pub struct RunExport {
     /// Left out of the export when the session spawned none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagents: Option<Vec<RunSubagent>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_receipts: Option<Vec<VerificationReceipt>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_provenance: Option<ApprovalProvenance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<Vec<VerificationCheck>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structured_result: Option<StructuredResult>,
 }
 
 /// The report a headless run produces: the result plus the final response
@@ -189,6 +261,9 @@ pub struct RunReport {
     pub final_response: Option<String>,
     pub session_dir: Option<PathBuf>,
     pub subagents: Vec<SubagentReport>,
+    pub approval_provenance: Option<ApprovalProvenance>,
+    pub workspace_dir: Option<PathBuf>,
+    pub structured_result: Option<StructuredResult>,
 }
 
 /// Why a Turn ended before the agent finished, read one way for every client.

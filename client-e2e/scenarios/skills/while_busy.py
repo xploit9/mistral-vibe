@@ -26,4 +26,4 @@ timeline: Timeline = [
 ]
 
 screen_contains = ("○ lint", "Saved; it applies when the current turn ends.")
-screen_excludes = ("Slash commands cannot be queued",)
+screen_excludes = ("cannot be queued",)

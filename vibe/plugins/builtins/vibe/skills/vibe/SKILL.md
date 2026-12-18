@@ -945,6 +945,10 @@ In the CLI, `/hooks` lists these files and the plugin hooks, and adds, edits
 or deletes the hooks of the project and user `hooks.toml` files (see
 `vibe-cli:cli`); managed files are listed read-only.
 
+A resumed session uses the current `hooks.toml` files. A session left
+mid-turn keeps its old hooks until that turn ends, then takes the current ones
+from its next turn.
+
 A duplicate `name` across these files is reported as a config issue and the
 first file in the order above wins, so a managed hook cannot be shadowed. Load errors surface in the TUI as warnings: invalid TOML
 or an invalid top level (`hooks = "x"`) skips every hook of that file, and a
@@ -1345,6 +1349,34 @@ session's.
   selectable by the user. `disabled_agents = ["explore"]` turns it off, and so
   does an `enabled_agents` list that names a primary agent but not `explore`; a
   subagent file named `explore.toml` replaces it.
+
+Vibe offers subagents by default. Set `enable_subagents = false` to work
+without them.
+
+When `advisor_model` selects an available model, call `consult_advisor` at
+the hard moments: after orienting yourself and before committing to an
+approach, when you are stuck, before you declare a multi-step task done, and
+before you report one blocked, failed or not met.
+The advisor reads this conversation, including your tool calls and results,
+so send only the question you need decided. Give the advice serious weight;
+if your evidence contradicts it, say so in one more consultation. You can
+consult up to three times per turn. The tool-free advice returns in the same
+turn and uses the shared session budget. When a tool call fails
+again with the same input and the same output, Vibe appends one reminder after
+that result's output asking you to consult before another attempt; this happens once per turn at most, and only
+while you can call `consult_advisor`. An empty `advisor_model` disables it.
+
+The main agent can also start a named `vibe-advisor` for a longer consultation.
+The named advisor shares the session's subagent limits and usage budget.
+The parent looks for a completed reply from the named advisor, since the
+standalone `wait` tool can wake for other session input. A finished advisor
+stays idle for related follow-ups. If a spawn needs its slot, the spawn result
+shows which idle child was closed.
+
+For independent work, give each child a self-contained brief and distinct edit
+scope. The parent waits for the reports it needs, checks the evidence and
+combines the results. Ask Vibe to handle a turn solo when you want it to work in
+the main session.
 
 Custom agents are TOML files in `~/.vibe/agents/NAME.toml`. One with
 `agent_type = "subagent"` is a custom subagent the model can spawn. It can load

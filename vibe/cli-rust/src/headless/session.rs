@@ -12,9 +12,10 @@ use super::config::turn_id_from;
 use super::drive::{RunState, WorkEnd};
 use super::open::open_session;
 use super::pre_turn;
+use super::structured;
 use super::turn::run_turn_loop;
 use crate::cli::{HeadlessOptions, HeadlessSession};
-use crate::headless_output::Output;
+use crate::headless_output::{emit_lifecycle, LifecycleEvent, Output};
 use crate::headless_run::StopRequests;
 use crate::headless_startup::{within_startup_deadline, STARTUP_TIMEOUT};
 use crate::run_export::RunOutcome;
@@ -63,6 +64,11 @@ pub(super) async fn run_session(
     };
     let started = within_startup_deadline(STARTUP_TIMEOUT, async {
         initialize(&client).await?;
+        if let Some(schema) = &options.output_schema {
+            if let Err((outcome, message)) = structured::preflight(&client, schema).await {
+                return Ok(Err(WorkEnd::Failed(outcome, message)));
+            }
+        }
         Ok(open_session(&client, &options, cwd.clone(), first).await)
     })
     .await;
@@ -105,8 +111,12 @@ pub(super) async fn run_session(
                 };
             state.lock().unwrap().session_id = Some(session_id.clone());
             client.set_active_session(&session_id).await;
+        } else if settled_cwd.is_some() {
+            session_cwd = settled_cwd;
         }
     }
+
+    state.lock().unwrap().workspace_dir = session_cwd.as_ref().map(std::path::PathBuf::from);
 
     // Wait for session ready, and for its connectors and MCP servers: a run
     // sends one message, so tools found after it starts would never reach it.
@@ -118,6 +128,18 @@ pub(super) async fn run_session(
         .await
     {
         return WorkEnd::Failed(RunOutcome::InfrastructureFailure, format!("{error:#}"));
+    }
+
+    if let Err(error) = emit_lifecycle(
+        &options.output,
+        LifecycleEvent::SessionReady {
+            session_id: &session_id,
+        },
+    ) {
+        return WorkEnd::Failed(
+            RunOutcome::InfrastructureFailure,
+            format!("write headless lifecycle event: {error}"),
+        );
     }
 
     let usage_baseline =
@@ -156,10 +178,28 @@ pub(super) async fn run_session(
 
     // Run the turn.
     let mut output = Output::new(options.output.clone());
-    let turn = start_turn(&client, &options.prompt, &session_id).await;
+    let turn = start_turn(
+        &client,
+        &options.prompt,
+        options.output_schema.as_ref(),
+        &session_id,
+    )
+    .await;
     match turn {
         Ok(turn_id) => {
             state.lock().unwrap().turn_id = Some(turn_id.clone());
+            if let Err(error) = emit_lifecycle(
+                &options.output,
+                LifecycleEvent::TurnStarted {
+                    session_id: &session_id,
+                    turn_id: &turn_id,
+                },
+            ) {
+                return WorkEnd::Failed(
+                    RunOutcome::InfrastructureFailure,
+                    format!("write headless lifecycle event: {error}"),
+                );
+            }
             let end = run_turn_loop(
                 &client,
                 &mut notifications,
@@ -179,13 +219,26 @@ pub(super) async fn run_session(
 
 /// Send `turn/start` and return the turn id. The id rides the interrupt, so
 /// a stop actually cuts the turn short.
-async fn start_turn(client: &Arc<Client>, prompt: &str, session_id: &str) -> Result<String> {
+async fn start_turn(
+    client: &Arc<Client>,
+    prompt: &str,
+    schema: Option<&serde_json::Value>,
+    session_id: &str,
+) -> Result<String> {
+    let mut message = vec![ContentBlock::Text {
+        text: prompt.to_owned(),
+    }];
+    if let Some(schema) = schema {
+        message.push(ContentBlock::Text {
+            text: format!(
+                "Return the final answer as a single JSON value with no Markdown or commentary. It must satisfy this JSON Schema:\n{schema}"
+            ),
+        });
+    }
     let params = TurnStartParams {
         idempotency_key: None,
         session_id: session_id.to_owned(),
-        message: vec![ContentBlock::Text {
-            text: prompt.to_owned(),
-        }],
+        message,
         injected: false,
         client_user_message_id: None,
         auto_title: None,

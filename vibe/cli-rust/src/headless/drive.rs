@@ -38,6 +38,9 @@ pub(super) struct RunState {
     // Held too: an unreceived notification stops the client, and the report's requests with it.
     pub(super) notifications: Option<Arc<AsyncMutex<mpsc::Receiver<Notification>>>>,
     pub(super) session_id: Option<String>,
+    pub(super) workspace_dir: Option<std::path::PathBuf>,
+    pub(super) collect_approval_provenance: bool,
+    pub(super) capture_model_answer: bool,
     pub(super) turn_id: Option<String>,
     pub(super) config: Option<Value>,
     pub(super) usage_baseline: UsageBaseline,
@@ -55,7 +58,11 @@ pub async fn drive(
     connect: Connect,
     stop: &Arc<StopRequests>,
 ) -> RunReport {
-    let state = Arc::new(Mutex::new(RunState::default()));
+    let state = Arc::new(Mutex::new(RunState {
+        collect_approval_provenance: options.output_dir.is_some(),
+        capture_model_answer: options.output_schema.is_some(),
+        ..Default::default()
+    }));
     let mut work = crate::work::spawn_daemon(
         run_session(options.clone(), cwd, connect, stop.clone(), state.clone()).in_current_span(),
     );
@@ -135,6 +142,7 @@ pub async fn drive(
                 .and_then(|end| end.ok());
             if settled.is_none() {
                 work.abort();
+                let _ = (&mut work).await;
             }
             stop_run_subagents(&state, &reason, stop_ends).await;
             // The work finalizes its own output when it ends on its own, so a
@@ -156,6 +164,7 @@ pub async fn drive(
         stop_reason,
         error,
         final_response,
+        options.output_schema.as_ref(),
         grace_ends,
     )
     .await;

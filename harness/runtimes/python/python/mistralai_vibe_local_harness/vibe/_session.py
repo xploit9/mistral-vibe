@@ -378,6 +378,9 @@ class UnifiedHarnessSessionBackend:  # noqa: PLR0904 - implements app-server ses
         # foreign handlers against the Host's own builtins (see
         # ``UnifiedHarnessSessionBackendHost.create_or_restore_child``).
         self._foreign_hook_handlers = foreign_hook_handlers or HookHandlers()
+        # hooks.toml bindings a mid-turn resume deferred, applied once idle.
+        self._fresh_hook_bindings: list[RustHarnessHookBinding] | None = None
+        self._hook_rebind_failed = False
         # Session-owned and config-independent: the attachments directory has to
         # survive every adapter configuration update and remain an additional
         # readable image root.
@@ -2458,6 +2461,7 @@ class UnifiedHarnessSessionBackend:  # noqa: PLR0904 - implements app-server ses
         # terminal event, and published from inside the new turn's task it would
         # read as that turn ending and drop its task.
         await runtime.settle_stranded_turn()
+        await self._apply_fresh_hook_bindings(runtime)
         started_at = _now_milliseconds()
         self._reserved_turn_id = payload.turn_id
         self._reserved_turn_started_at = started_at
@@ -3998,6 +4002,59 @@ class UnifiedHarnessSessionBackend:  # noqa: PLR0904 - implements app-server ses
             task.add_done_callback(forget_admission)
         task.add_done_callback(self._clear_finished_turn_task)
 
+    def _defer_hook_rebind(self, hook_bindings: list[RustHarnessHookBinding]) -> None:
+        """Bind ``hook_bindings`` before the next Turn, in place of the persisted ones.
+
+        A Session resumed mid-turn keeps the bindings its left Turn ran with, so
+        replay stays deterministic; the Turns after it get the current ones.
+        """
+        self._fresh_hook_bindings = hook_bindings
+
+    async def _apply_fresh_hook_bindings(self, runtime: DurableSessionRuntime) -> None:
+        """Swap in deferred hook bindings; on failure keep the old ones and retry next Turn."""
+        fresh = self._fresh_hook_bindings
+        if fresh is None:
+            return
+        try:
+            live = runtime.config
+            persisted = {
+                b.id for b in runtime.runtime_state.session_metadata.hook_bindings
+            }
+            capabilities = live.capabilities.model_copy(
+                update={
+                    "hook_bindings": [
+                        *(
+                            b
+                            for b in live.capabilities.hook_bindings
+                            if b.id not in persisted
+                        ),
+                        *fresh,
+                    ]
+                }
+            )
+            config = live.model_copy(update={"capabilities": capabilities})
+            await runtime.rebind_hooks(config=config, hook_bindings=fresh)
+        except Exception:
+            if not self._hook_rebind_failed:
+                self._hook_rebind_failed = True
+                logger.warning(
+                    "Kept the session's earlier hook bindings: rebinding to hooks.toml failed",
+                    extra={
+                        "harness_backend": "unified",
+                        "session_id": self._session_id,
+                    },
+                    exc_info=True,
+                )
+            return
+        self._fresh_hook_bindings = None
+        if self._session_metadata is not None:
+            # A later re-pin rebuilds the Core from these.
+            self._session_metadata.hook_bindings = list(fresh)
+        configured = self._hook_configuration()
+        if configured is not None:
+            # Same handlers; a changed post_llm_call set changes what is streamed.
+            self._configure_relocated_hooks(capabilities, configured[0], None)
+
     async def _guard_plugin_rewrite(self) -> PluginLockV1:
         """Refuse a re-pin before one is prepared, and report the lock in force.
 
@@ -4422,6 +4479,7 @@ class UnifiedHarnessSessionBackend:  # noqa: PLR0904 - implements app-server ses
                         operation="enqueue_turn"
                     )
                 await runtime.settle_stranded_turn()
+                await self._apply_fresh_hook_bindings(runtime)
                 record = self._turn_queue.pop_next()
                 if record is None:
                     return

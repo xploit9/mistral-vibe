@@ -715,8 +715,8 @@ expression: reviewable(snapshot)
           "waitMs": {
             "type": "integer",
             "default": 0,
-            "minimum": 0,
-            "maximum": 30000
+            "description": "How long to wait for new output, in milliseconds. One call waits at most 30000; a larger value waits 30000. To wait longer, call again with `nextCursor`.",
+            "minimum": 0
           },
           "maxBytes": {
             "type": "integer",

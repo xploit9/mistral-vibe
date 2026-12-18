@@ -177,6 +177,14 @@ from vibe.app_server._admin_config import (
     load_admin_layer,
     report_admin_config_outcome,
 )
+from vibe.app_server._advisor import (
+    ADVISOR_GUIDANCE,
+    ADVISOR_MODEL_PATH,
+    ADVISOR_TOOL_NAME,
+    consult_mid_turn,
+    validate_advisor_selection,
+)
+from vibe.app_server._advisor_nudge import ADVISOR_NUDGE_BINDING_ID, AdvisorSessions
 from vibe.app_server._agents_md_hooks import (
     AGENTS_MD_HOOK_BINDING_ID,
     access_roots_for,
@@ -577,6 +585,13 @@ from vibe.app_server._session_commands import (
     DirectCommands,
     SessionCommands,
     StartedTurn,
+)
+from vibe.app_server._session_continuity import (
+    InterruptionReceipt,
+    continuity_marker,
+    interrupted_turn_id,
+    interruption_receipt,
+    task_checkpoint,
 )
 from vibe.app_server._session_data_store import (
     SessionDataStore,
@@ -2047,6 +2062,8 @@ class UnifiedSessionContext:
     session_start_contexts: SessionStartContexts = field(
         default_factory=SessionStartContexts
     )
+    # Process-wide: which open main sessions have an advisor, for the nudge hook.
+    advisor_sessions: AdvisorSessions = field(default_factory=dict)
     account_gateway: AccountGateway | None = None
     identity_gateway: IdentityGateway | None = None
     platform_credentials: PlatformCredentialProviderFactory | None = None
@@ -2374,6 +2391,7 @@ _COLD_INTEGRATIONS_WAIT_S = 2.5
 _COLD_LOAD_RECHECK_S = 0.1
 # The hook bindings Vibe adds itself; any other ``pre_agent`` one is the user's.
 _BUILTIN_HOOK_BINDINGS: Final = frozenset({
+    ADVISOR_NUDGE_BINDING_ID,
     AGENTS_MD_HOOK_BINDING_ID,
     SESSION_START_CONTEXT_BINDING_ID,
 })
@@ -4644,6 +4662,7 @@ class UnifiedHarnessBackendHostAdapter:  # noqa: PLR0904 - implements app-server
                 settings=settings,
             )
             backend._unlanded_worktree_candidate = True
+            backend._continuity_resumed = True
             if record_options:
                 backend.record_open_options(params.agent_config)
             await self._prepare_opened_backend(
@@ -7203,11 +7222,28 @@ class UnifiedHarnessBackendHostAdapter:  # noqa: PLR0904 - implements app-server
                 )
         await self._restore_host_after_failed_relocation(prepared.backend)
 
+    async def _advisor_history(self, session_id: str) -> list[PublicHistoryEntry]:
+        """The conversation the advisor reads: the Session's projected history, this
+        turn included. The tool is root-only; a closed Session sends its question only.
+        """
+        adapter = self._adapters.get(session_id)
+        if adapter is None or adapter._closed:
+            return []
+        return await adapter._read_history_entries()
+
     def _app_server_tools(self, context: UnifiedSessionContext) -> AppServerTools:
         """The tools the app server runs for a Session of ``context``."""
         orchestrator = context.config_orchestrator
         vibe = context.vibe_tools.runner_factory(
             context.storage_root,
+            consult_advisor=lambda session_id, args: consult_mid_turn(
+                args,
+                session_id=session_id,
+                history=partial(self._advisor_history, session_id),
+                config=context.config_orchestrator.config,
+                credentials_for=context.provider_credentials,
+                budget=context.completion_budget.budget,
+            ),
             scheduled_loops=self.cron_scheduler,
             loop_anchor_of=self.loop_anchor_of,
             cron_finished=self._record_cron_finished,
@@ -7254,11 +7290,12 @@ class UnifiedHarnessBackendHostAdapter:  # noqa: PLR0904 - implements app-server
                 VIBE_TOOL_GROUP: vibe,
                 **dict.fromkeys(context.client_tools.group_names, client),
             },
-            # A subagent must not end or replace its root's goal, move its
-            # session, or set its PR automations.
+            # A subagent must not consult the advisor, end or replace its root's
+            # goal, move its session, or set its PR automations.
             root_only=frozenset(
                 f"{VIBE_TOOL_GROUP}.{name}"
                 for name in (
+                    ADVISOR_TOOL_NAME,
                     *GOAL_TOOL_NAMES,
                     *PROJECT_TOOL_NAMES,
                     SET_PR_AUTO_FIX_TOOL_NAME,
@@ -14053,6 +14090,9 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
         self._completion_warnings = RuntimeWarningSink(_log_completion_warning)
         self._completion_warnings.subscribe(self._show_completion_warning)
         self._unshown_completion_warnings: list[str] = []
+        self._continuity_resumed = False
+        self._continuity_needed = False
+        self._continuity_delivered: str | None = None
         self._storage_root = context.storage_root
         self._event_id_ceilings = EventIdCeilings(
             partial(unified_session_dir, context.storage_root)
@@ -14916,6 +14956,19 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             PROCESS_CATALOGUE_CACHE.unshown(derivation.profile_warnings)
         )
 
+    def _can_consult_advisor(self) -> bool:
+        """Whether the model is offered `consult_advisor` and may run it."""
+        offered = any(
+            tool.name == ADVISOR_TOOL_NAME
+            for group in self._running.core_config.capabilities.tool_groups
+            if group.name == VIBE_TOOL_GROUP
+            for tool in group.tools
+        )
+        verdict = self._context.permissions.resolve_provided_tool_name(
+            ADVISOR_TOOL_NAME
+        )
+        return offered and verdict.decision != "deny"
+
     def _pinned_host_hooks(self, hooks: Sequence[HostHook]) -> tuple[HostHook, ...]:
         """``hooks`` with each plugin hook set to the session's pinned copy.
 
@@ -15014,6 +15067,8 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
         if self._session_started:
             return
         self._session_started = True
+        # Read per call: `/advisor`, tool filters and permissions change during a session.
+        self._context.advisor_sessions[self.session_id] = self._can_consult_advisor
         hooks = self._pinned_host_hooks(self._context.session_hooks.session_start)
         if not hooks:
             return
@@ -15082,6 +15137,7 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             self._context.session_start_contexts.set(self.session_id, task)
 
     def _forget_session_start(self) -> asyncio.Task[str | None] | None:
+        self._context.advisor_sessions.pop(self.session_id, None)
         notices, self._session_start_notices = self._session_start_notices, None
         if notices is not None and not self._announced.is_set():
             # Waiting for an announcement that will never come.
@@ -15501,7 +15557,7 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             # The re-pin changes which client plugin tools the session may call,
             # and an idle reload reaches no turn boundary that would declare them.
             await self._sync_app_server_tools()
-            await self._tell_plugin_change(plugin_change_context(previous, bound))
+            await self._tell_context_change(plugin_change_context(previous, bound))
 
     async def _reload_parked_plugins(self) -> None:
         """Run at the turn boundary, so a failure must never stop the next turn.
@@ -15552,7 +15608,7 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             )
         self._plugin_reload_parked = True
 
-    async def _tell_plugin_change(self, change: str | None) -> None:
+    async def _tell_context_change(self, change: str | None) -> None:
         # A session nobody has used yet has nothing out of date to correct,
         # and the note would promote and persist it.
         if change is None or self._session.ephemeral:
@@ -15685,6 +15741,12 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
                     runtime=self._runtime,
                     session_log=await self._session_log_summary(),
                     ready=self._is_ready(),
+                    sandboxed=self._context.sandbox_skills is not None,
+                    approval_provenance=(
+                        self._api_path.approval_provenance()
+                        if self._api_path is not None
+                        else None
+                    ),
                 )
             case "session/shellCommand":
                 return await self._dispatch_shell_command(raw_params)
@@ -17511,6 +17573,9 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             if update_session_override
             else params.ops
         )
+        writes_advisor = any(op.path == ADVISOR_MODEL_PATH for op in ops)
+        previous_advisor = self._runtime.config.advisor_model
+        was_ephemeral = self._session.ephemeral
         operations = config_write_ops_to_patches(
             orchestrator.config,
             ops,
@@ -17520,6 +17585,13 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
         )
 
         async def preflight(candidate: VibeConfigSchema) -> None:
+            for op in ops:
+                if (
+                    op.path == ADVISOR_MODEL_PATH
+                    and op.op == "set"
+                    and isinstance(op.value, str)
+                ):
+                    validate_advisor_selection(candidate, op.value)
             # What lands on disk is read without the session's own layer, which
             # would mask it. The session's own layer is checked by
             # ``_preflight_config`` once the session runs the model it touches.
@@ -17573,6 +17645,14 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
                     )
                 )
         await apply_derivation()
+        advisor = self._runtime.config.advisor_model
+        if writes_advisor and advisor != previous_advisor:
+            await self._rebind_unpromoted_agent_types(was_ephemeral=was_ephemeral)
+            await self._tell_context_change(
+                ADVISOR_GUIDANCE.strip()
+                if advisor
+                else "The advisor is off. Continue without consulting it."
+            )
         self._telemetry.send_config_updated(
             fields=sorted({_config_write_field(op.path) for op in params.ops}),
             target_layers=sorted({op.target_layer or "default" for op in params.ops}),
@@ -23543,7 +23623,7 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             }
         )
 
-    async def _start_turn(
+    async def _start_turn(  # noqa: PLR0915 - upstream turn start plus the continuity receipt
         self,
         params: TurnStartParams,
         *,
@@ -23626,6 +23706,7 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
         # task, so the provider request metadata reads it on the first
         # completion rather than racing the adapter's snapshot reconciliation.
         self._note_turn_request(params)
+        await self._deliver_task_continuity()
         await self._deliver_pending_context_notes()
         await self._report_unlanded_worktree()
         was_ephemeral = self._session.ephemeral
@@ -25725,6 +25806,14 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             # The client's interrupt is the user's (Esc, the stop button): a goal
             # turn it ends pauses the goal, even if a queued turn starts at once.
             self._record_interrupt_reason(params.expected_turn_id, CLIENT_INTERRUPT)
+            self._continuity_needed = True
+            state = await self._continuity_state()
+            if state is not None:
+                self._publish_interruption_receipt(
+                    interruption_receipt(
+                        state, params.expected_turn_id, previous_process=False
+                    )
+                )
         response = result.response
         harness_after_response = result.after_response
         harness_on_response_abandoned = result.on_response_abandoned
@@ -27125,7 +27214,30 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
         # A compaction would rewrite the history the summary is about to cut.
         self._require_no_summary()
         compact = self._api_path.compact if self._api_path else self._compact_direct
-        task = asyncio.create_task(compact(params), name="session-compaction")
+
+        async def compact_with_continuity() -> SessionBackendResult[
+            SessionCompactResponse
+        ]:
+            # The task checkpoint rides the summary request, and a summary that
+            # replaced history is followed by the continuity note on the next turn.
+            request = params
+            state = await self._continuity_state()
+            if state is not None and (
+                checkpoint := task_checkpoint(state, self._goal.store.goal)
+            ):
+                request = params.model_copy(
+                    update={
+                        "extra_instructions": "\n\n".join(
+                            filter(None, (params.extra_instructions, checkpoint))
+                        )
+                    }
+                )
+            result = await compact(request)
+            if result.response.summary:
+                self._continuity_needed = True
+            return result
+
+        task = asyncio.create_task(compact_with_continuity(), name="session-compaction")
         self._compaction_task = task
         try:
             return await asyncio.shield(task)
@@ -28627,6 +28739,92 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             logger.warning(
                 "Failed to report a worktree move that never landed", exc_info=exc
             )
+
+    async def _continuity_state(self) -> PublicSessionState | None:
+        if self._session.ephemeral:
+            return None
+        try:
+            if self._api_path is not None:
+                return (
+                    await self._api_path.read(
+                        SessionReadParams(
+                            session_id=self.session_id, history=PageRequest(limit=100)
+                        ),
+                        wait_for_events=False,
+                    )
+                ).state
+            return await self._read_page_state(self.session_id, history_limit=100)
+        except Exception:
+            logger.warning("Could not read session continuity", exc_info=True)
+            return None
+
+    def _publish_interruption_receipt(self, receipt: InterruptionReceipt) -> None:
+        uncertain = sum(status == "uncertain" for status in receipt.tool_calls.values())
+        message = (
+            f"Interrupted turn {receipt.turn_id}. Uncertain tool calls: {uncertain}."
+        )
+        if receipt.previous_process_queue_unavailable:
+            message += " The prior process's queued prompts are unavailable."
+        self._publish_notice(
+            message,
+            code="turn_interruption_receipt",
+            details={"receipt": receipt.details()},
+        )
+
+    async def _deliver_task_continuity(self) -> None:
+        if self._session.ephemeral or self._session.active_turn_id is not None:
+            return
+        known_state = self._translated_state
+        if (
+            not self._continuity_resumed
+            and not self._continuity_needed
+            and known_state is not None
+            and continuity_marker(known_state) is None
+        ):
+            return
+        state = await self._continuity_state()
+        if state is None:
+            return
+        marker = continuity_marker(state)
+        previous_process = self._continuity_resumed
+        if not previous_process and (
+            marker is None or marker == self._continuity_delivered
+        ):
+            self._continuity_needed = False
+            return
+        previous_marker = self._continuity_delivered
+        self._continuity_resumed = False
+        self._continuity_needed = False
+        self._continuity_delivered = marker
+        interrupted = interrupted_turn_id(state, previous_process=previous_process)
+        receipt = (
+            interruption_receipt(state, interrupted, previous_process=previous_process)
+            if interrupted is not None
+            else None
+        )
+        checkpoint = task_checkpoint(state, self._goal.store.goal, receipt=receipt)
+        if checkpoint:
+            # Use the existing no-turn context operation. Avoid input preparation
+            # because the saved text might contain file references.
+            try:
+                await harness_call(
+                    self._session.inject_context(
+                        ContextInjectParams(
+                            session_id=self.session_id,
+                            input=[TextContentBlock(text=checkpoint)],
+                        )
+                    )
+                )
+            except BaseException as exc:
+                self._continuity_resumed = previous_process
+                self._continuity_needed = True
+                self._continuity_delivered = previous_marker
+                if not isinstance(exc, Exception):
+                    raise
+                logger.warning("Could not deliver session continuity", exc_info=True)
+                return
+        if previous_process and receipt is not None:
+            self._publish_interruption_receipt(receipt)
 
     async def _deliver_pending_context_notes(self) -> None:
         """Tell the model what changed while no process held the session.

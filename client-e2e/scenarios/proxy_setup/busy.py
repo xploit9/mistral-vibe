@@ -9,7 +9,7 @@ from e2e.app_server.scenario import Timeline, take_snapshot
 handshake = proxy_handshake()
 request_methods = METHODS
 screen_contains = ("Proxy settings saved. Restart the CLI for changes to take effect.",)
-screen_excludes = ("Slash commands cannot be queued", "Proxy Configuration")
+screen_excludes = ("cannot be queued", "Proxy Configuration")
 timeline: Timeline = [
     "first\r",
     turn_started(),

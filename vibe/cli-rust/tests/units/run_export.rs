@@ -138,6 +138,11 @@ fn run_export_serialization_matches_export_contract() {
         },
         exit_code: 3,
         subagents: None,
+        verification_receipts: None,
+        approval_provenance: None,
+        run_id: None,
+        verification: None,
+        structured_result: None,
     };
     let json = serde_json::to_value(&export).unwrap();
     assert_eq!(json["outcome"], "turn_limit");
@@ -475,6 +480,11 @@ fn write_run_export_replaces_an_existing_export() {
         limits: RunLimits::default(),
         exit_code: 0,
         subagents: None,
+        verification_receipts: None,
+        approval_provenance: None,
+        run_id: None,
+        verification: None,
+        structured_result: None,
     };
 
     let root = tempfile::tempdir().unwrap();

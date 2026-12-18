@@ -41,6 +41,12 @@ from mistralai_vibe_local_harness.vibe._smart_approve import (
 from tests.app_server._hop_time import FakeHopTime
 from tests.conftest import build_test_vibe_config
 from tests.stubs.fake_config_orchestrator import FakeConfigOrchestrator
+from vibe.app_server._advisor import (
+    ADVISOR_TOOL_NAME,
+    CONSULTS_PER_TURN,
+    AdvisorConsultArgs,
+    AdvisorConsultResult,
+)
 from vibe.app_server._cron import (
     CRON_TOOL_NAME,
     CronArgs,
@@ -98,7 +104,7 @@ from vibe.app_server._session_spawn import (
     SessionSpawnOrigin,
     SpawnModel,
 )
-from vibe.app_server._tool_calls import ToolFailed, ToolOutcome, ToolSucceeded
+from vibe.app_server._tool_calls import ToolCall, ToolFailed, ToolOutcome, ToolSucceeded
 from vibe.app_server._unified_permissions import UnifiedPermissionResolver
 from vibe.app_server._unified_scheduled_loops import (
     LoopOrigin,
@@ -712,6 +718,7 @@ def test_the_group_disappears_when_all_tools_are_filtered_out() -> None:
 def test_todo_is_routed_to_the_name_its_permission_is_configured_under() -> None:
     assert VIBE_PROVIDED_TOOL_NAMES == {
         f"{VIBE_TOOL_GROUP}.{TODO_TOOL_NAME}": "todo",
+        f"{VIBE_TOOL_GROUP}.consult_advisor": "consult_advisor",
         f"{VIBE_TOOL_GROUP}.{CRON_TOOL_NAME}": "cron",
         f"{VIBE_TOOL_GROUP}.{START_SESSION_TOOL_NAME}": "start_session",
         f"{VIBE_TOOL_GROUP}.list_sessions": "list_sessions",
@@ -740,6 +747,7 @@ def test_todo_is_routed_to_the_name_its_permission_is_configured_under() -> None
     }
     assert VIBE_PROVIDED_TOOL_MODES == {
         TODO_TOOL_NAME: "ask",
+        "consult_advisor": "ask",
         CRON_TOOL_NAME: "ask",
         "web_search": "ask",
         "list_sessions": "ask",
@@ -2853,3 +2861,25 @@ async def test_cron_telemetry_ignores_other_tools(tmp_path: Path) -> None:
     # Assert
     assert isinstance(result, RustToolSucceededEvent)
     assert reported == []
+
+
+@pytest.mark.asyncio
+async def test_the_advisor_answers_a_few_consultations_per_turn() -> None:
+    tools = VibeProvidedTools()
+
+    async def consult(_: str, __: AdvisorConsultArgs) -> AdvisorConsultResult:
+        return AdvisorConsultResult(model="m", advice="a")
+
+    def call(turn_id: str) -> ToolCall:
+        return ToolCall(
+            invocation_id="i", tool_call_id="c", turn_id=turn_id,
+            group=VIBE_TOOL_GROUP, tool=ADVISOR_TOOL_NAME, arguments={},
+        )  # fmt: skip
+
+    for _ in range(CONSULTS_PER_TURN):
+        assert (await tools._consult_once("s", call("t1"), consult)).advice == "a"
+    with pytest.raises(ValueError, match="already consulted"):
+        await tools._consult_once("s", call("t1"), consult)
+    # A new turn, or another session, starts its own count.
+    assert (await tools._consult_once("s", call("t2"), consult)).advice == "a"
+    assert (await tools._consult_once("other", call("t1"), consult)).advice == "a"
