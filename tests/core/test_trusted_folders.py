@@ -4,6 +4,7 @@ import errno
 import os
 from pathlib import Path
 import stat
+import subprocess
 import threading
 import time
 import tomllib
@@ -1364,3 +1365,147 @@ class TestFindGitRepoAncestor:
         monkeypatch.setattr(Path, "home", classmethod(lambda _cls: tmp_path / "home"))
 
         assert find_git_repo_ancestor(cwd) is None
+
+
+def _linked_worktree(
+    tmp_path: Path, worktree_parent: Path | None = None
+) -> tuple[Path, Path]:
+    """A main repository and one linked worktree of it, laid out as ``git worktree add`` leaves them."""
+    repo = tmp_path / "repo"
+    entry = repo / ".git" / "worktrees" / "task"
+    entry.mkdir(parents=True)
+    (repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    worktree = (worktree_parent or tmp_path / "workspaces") / "task"
+    worktree.mkdir(parents=True)
+    (worktree / ".git").write_text(f"gitdir: {entry.as_posix()}\n", encoding="utf-8")
+    (entry / "gitdir").write_text(
+        f"{(worktree / '.git').as_posix()}\n", encoding="utf-8"
+    )
+    (entry / "commondir").write_text("../..\n", encoding="utf-8")
+    return repo.resolve(), worktree.resolve()
+
+
+class TestLinkedWorktreeTrust:
+    def test_a_worktree_of_a_trusted_repository_is_trusted_for_the_session_only(
+        self, tmp_path: Path
+    ) -> None:
+        repo, worktree = _linked_worktree(tmp_path)
+        TrustedFoldersManager().add_trusted(repo)
+        manager = TrustedFoldersManager()
+
+        assert manager.is_trusted(worktree / "src") is True
+        assert manager.trust_status(worktree) is WorkspaceTrustStatus.SESSION
+        assert manager.find_trust_root(worktree / "src") == worktree
+        assert TrustedFoldersManager.read_file().persisted_decisions() == {
+            "trusted": [str(repo)],
+            "untrusted": [],
+        }
+
+    def test_a_repository_nested_in_a_trusted_worktree_is_trusted_like_its_folders(
+        self, tmp_path: Path
+    ) -> None:
+        repo, worktree = _linked_worktree(tmp_path)
+        nested = worktree / "vendor" / "lib"
+        (nested / ".git").mkdir(parents=True)
+        (nested / ".git" / "HEAD").write_text(
+            "ref: refs/heads/main\n", encoding="utf-8"
+        )
+        TrustedFoldersManager().add_trusted(repo)
+
+        assert TrustedFoldersManager().find_trust_root(nested) == worktree
+
+    def test_a_worktree_git_made_is_recognised(self, tmp_path: Path) -> None:
+        repo, worktree = tmp_path / "repo", tmp_path / "workspaces" / "task"
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+        subprocess.run([*git, "init", "-q", str(repo)], check=True)
+        subprocess.run(
+            [*git, "-C", str(repo), "commit", "-q", "--allow-empty", "-m", "x"],
+            check=True,
+        )
+        subprocess.run(
+            [*git, "-C", str(repo), "worktree", "add", "-q", str(worktree)], check=True
+        )
+        TrustedFoldersManager().add_trusted(repo)
+
+        assert TrustedFoldersManager().is_trusted(worktree) is True
+
+    def test_a_planted_git_file_without_the_back_link_is_not_trusted(
+        self, tmp_path: Path
+    ) -> None:
+        repo, worktree = _linked_worktree(tmp_path)
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        (repo / ".git" / "worktrees" / "task" / "gitdir").write_text(
+            f"{(elsewhere / '.git').as_posix()}\n", encoding="utf-8"
+        )
+        TrustedFoldersManager().add_trusted(repo)
+        manager = TrustedFoldersManager()
+
+        assert manager.is_trusted(worktree) is None
+        assert manager.trust_status(worktree) is WorkspaceTrustStatus.UNTRUSTED
+
+    def test_a_worktree_entry_whose_commondir_points_elsewhere_is_not_trusted(
+        self, tmp_path: Path
+    ) -> None:
+        repo, worktree = _linked_worktree(tmp_path)
+        (repo / ".git" / "worktrees" / "task" / "commondir").write_text(
+            "../../../other/.git\n", encoding="utf-8"
+        )
+        TrustedFoldersManager().add_trusted(repo)
+
+        assert TrustedFoldersManager().is_trusted(worktree) is None
+
+    def test_a_git_file_naming_no_worktree_entry_is_not_trusted(
+        self, tmp_path: Path
+    ) -> None:
+        repo, worktree = _linked_worktree(tmp_path)
+        module = repo / ".git" / "modules" / "task"
+        module.mkdir(parents=True)
+        (module / "gitdir").write_text(
+            f"{(worktree / '.git').as_posix()}\n", encoding="utf-8"
+        )
+        (module / "commondir").write_text("../..\n", encoding="utf-8")
+        (worktree / ".git").write_text(
+            f"gitdir: {module.as_posix()}\n", encoding="utf-8"
+        )
+        TrustedFoldersManager().add_trusted(repo)
+
+        assert TrustedFoldersManager().is_trusted(worktree) is None
+
+    def test_only_the_repository_s_own_trust_reaches_its_worktrees(
+        self, tmp_path: Path
+    ) -> None:
+        projects = tmp_path / "projects"
+        _, worktree = _linked_worktree(
+            projects, worktree_parent=tmp_path / "workspaces"
+        )
+
+        assert TrustedFoldersManager().is_trusted(worktree) is None
+        TrustedFoldersManager().add_trusted(projects)
+        assert TrustedFoldersManager().is_trusted(worktree) is None
+
+    @pytest.mark.parametrize("untrust", ["worktree", "parent"])
+    def test_an_explicit_untrust_wins_over_the_repository_s_trust(
+        self, tmp_path: Path, untrust: str
+    ) -> None:
+        repo, worktree = _linked_worktree(tmp_path)
+        persisted = TrustedFoldersManager()
+        persisted.add_trusted(repo)
+        persisted.add_untrusted(worktree if untrust == "worktree" else worktree.parent)
+        manager = TrustedFoldersManager()
+
+        assert manager.is_trusted(worktree) is False
+        assert manager.trust_status(worktree) is WorkspaceTrustStatus.UNTRUSTED
+        assert manager.find_trust_root(worktree) is None
+
+    def test_a_worktree_in_a_scratch_folder_stays_untrusted(
+        self, tmp_path: Path
+    ) -> None:
+        repo, worktree = _linked_worktree(
+            tmp_path, worktree_parent=SCRATCH_DIR.path / "session-1"
+        )
+        TrustedFoldersManager().add_trusted(repo)
+        manager = TrustedFoldersManager()
+
+        assert manager.is_trusted(worktree) is False
+        assert manager.trust_status(worktree) is WorkspaceTrustStatus.UNTRUSTED

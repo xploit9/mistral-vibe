@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from enum import StrEnum
@@ -13,6 +13,7 @@ import threading
 import tomllib
 from typing import NamedTuple
 
+from vibe.core.git.linked_worktree import inspect_linked_worktree
 from vibe.core.paths import (
     AGENTS_MD_FILENAME,
     SCRATCH_DIR,
@@ -64,6 +65,24 @@ def _is_git_repo_root(path: Path) -> bool:
     except OSError as e:
         logger.warning("Skipping unreadable git dir=%s: %s", git_dir, e)
         return False
+
+
+def _worktree_grant(path: Path, trusted: Collection[str]) -> Path | None:
+    """The closest linked Git worktree holding resolved *path* whose main
+    repository's own folder is in *trusted*, or ``None``.
+
+    A grant for the session only: it is never written to the trust file.
+    Callers ask only when no folder from *path* up has a decision, so an
+    explicit untrust of the worktree or any folder above it still wins.
+    """
+    for folder in (path, *path.parents):
+        if not os.path.isfile(folder / ".git"):
+            continue
+        linked = inspect_linked_worktree(folder)
+        if linked is not None and _is_git_repo_root(linked.repo_root):
+            if str(linked.repo_root) in trusted:
+                return folder
+    return None
 
 
 def find_git_repo_ancestor(path: Path) -> Path | None:
@@ -503,7 +522,7 @@ class TrustedFoldersManager:
         """``(trusted, ancestor)`` for the closest decision, ``None`` if undecided."""
         self._decisions.refresh()
         decisions = self._decisions.value
-        current = path if resolved else Path(self._normalize_path(path))
+        current = start = path if resolved else Path(self._normalize_path(path))
         if _resolved_in_scratch_dir(current):
             return False, current
         while True:
@@ -513,7 +532,8 @@ class TrustedFoldersManager:
             if s in decisions.untrusted:
                 return False, current
             if current.parent == current:
-                return None
+                worktree = _worktree_grant(start, decisions.trusted)
+                return None if worktree is None else (True, worktree)
             current = current.parent
 
     def is_trusted(self, path: Path, *, resolved: bool = False) -> bool | None:
@@ -531,7 +551,7 @@ class TrustedFoldersManager:
     def trust_status(self, path: Path) -> WorkspaceTrustStatus:
         self._decisions.refresh()
         decisions = self._decisions.value
-        current = Path(self._normalize_path(path))
+        current = start = Path(self._normalize_path(path))
         if _resolved_in_scratch_dir(current):
             return WorkspaceTrustStatus.UNTRUSTED
         while True:
@@ -543,6 +563,8 @@ class TrustedFoldersManager:
             if s in decisions.untrusted:
                 return WorkspaceTrustStatus.UNTRUSTED
             if current.parent == current:
+                if _worktree_grant(start, decisions.trusted) is not None:
+                    return WorkspaceTrustStatus.SESSION
                 return WorkspaceTrustStatus.UNTRUSTED
             current = current.parent
 

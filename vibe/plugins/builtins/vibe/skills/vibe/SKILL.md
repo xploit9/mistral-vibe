@@ -1742,6 +1742,15 @@ for the session, so there is no decision left to ask about. Without this a
 `--worktree` run would prompt on every launch, since each worktree is a
 directory the trust database has never seen.
 
+A linked Git worktree (one `git worktree add` made, such as an Orca worktree)
+with no trust decision of its own is trusted for the session when its main
+repository's folder is explicitly trusted. This applies only when the
+worktree's `.git` file names `<repo>/.git/worktrees/<name>`, that entry's
+`gitdir` points back to the worktree, and its `commondir` points to the
+repository's `.git`. The grant is never written to `trusted_folders.toml`.
+Trusting a folder above the repository does not reach its worktrees, and an
+explicit untrust of the worktree or any folder above it wins.
+
 `/trusted-folders` lists the stored decisions, moves or forgets them, and
 trusts new folders; a change applies to the next trust check of every running
 session, which keeps the project config it already loaded.
