@@ -10,6 +10,13 @@ use vibe_rs::terminal_notifier::{NotificationContext, TerminalNotifier};
 use crate::common::entries::{assistant, effect, msg, notice, unknown, user};
 use crate::support::{notify, queued, stub};
 
+// Orca on Windows knows Vibe as `mistral-vibe` (fork commit 9f5746fd2).
+const APP: &str = if cfg!(windows) {
+    "mistral-vibe"
+} else {
+    "vibe"
+};
+
 fn notifier() -> TerminalNotifier {
     let mut notifier = TerminalNotifier::default();
     notifier.configure(true, true);
@@ -21,11 +28,11 @@ fn notifier() -> TerminalNotifier {
 fn reports_use_standard_base64_and_repeat_the_app_name() {
     assert_eq!(
         encode_report(ProgramState::Blocked(BlockedKind::Permission), "Approve?"),
-        "\x1b]7501;state=blocked:kind=permission:app=vibe:msg=QXBwcm92ZT8=\x1b\\"
+        format!("\x1b]7501;state=blocked:kind=permission:app={APP}:msg=QXBwcm92ZT8=\x1b\\")
     );
     assert_eq!(
         encode_report(ProgramState::Blocked(BlockedKind::Question), "Café?"),
-        "\x1b]7501;state=blocked:kind=question:app=vibe:msg=Q2Fmw6k/\x1b\\"
+        format!("\x1b]7501;state=blocked:kind=question:app={APP}:msg=Q2Fmw6k/\x1b\\")
     );
     for (state, name) in [
         (ProgramState::Idle, "idle"),
@@ -35,7 +42,7 @@ fn reports_use_standard_base64_and_repeat_the_app_name() {
     ] {
         assert_eq!(
             encode_report(state, ""),
-            format!("\x1b]7501;state={name}:app=vibe\x1b\\")
+            format!("\x1b]7501;state={name}:app={APP}\x1b\\")
         );
     }
 }
@@ -48,7 +55,7 @@ fn messages_remove_controls_and_fit_the_utf8_and_sequence_limits() {
         .collect();
     assert_eq!(
         encode_report(ProgramState::Done, &format!("a{controls}b")),
-        "\x1b]7501;state=done:app=vibe:msg=YSAgIGI=\x1b\\"
+        format!("\x1b]7501;state=done:app={APP}:msg=YSAgIGI=\x1b\\")
     );
     for message in [format!("{}€z", "a".repeat(2046)), "é".repeat(2048)] {
         let report = encode_report(ProgramState::Blocked(BlockedKind::Question), &message);
@@ -81,7 +88,7 @@ fn focus_does_not_resend_but_title_changes_and_resume_do() {
     n.configure(false, false);
     assert_eq!(
         n.take_program_report(state, "").as_deref(),
-        Some("\x1b]7501;state=idle:app=vibe\x1b\\")
+        Some(format!("\x1b]7501;state=idle:app={APP}\x1b\\").as_str())
     );
     assert!(n.take_program_report(state, "").is_none());
     assert!(n.take_shutdown_report().is_none());
