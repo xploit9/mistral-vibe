@@ -181,6 +181,7 @@ EAGER_IMPORTS: tuple[str, ...] = (
     "vibe.app_server.session",
     "vibe.app_server.smart_approve",
     "vibe.app_server.transport",
+    "vibe.app_server.web_tools._html_markdown",
     "vibe.cli.audio_player.audio_player",
     "vibe.cli.audio_recorder.audio_recorder",
     "vibe.cli.launcher",

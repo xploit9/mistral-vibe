@@ -5,11 +5,6 @@ from __future__ import annotations
 from html import escape as html_escape
 import json
 import re
-from urllib.parse import urljoin, urlsplit
-
-from bs4 import BeautifulSoup, Comment, Tag
-from charset_normalizer import from_bytes as detect_charset
-from markdownify import MarkdownConverter
 
 _SNIFF_BYTES = 1_024
 _WEBP_HEADER_MIN_BYTES = 12
@@ -19,7 +14,6 @@ _TAR_USTAR_START = 257
 _CONTROL_RATIO_THRESHOLD = 0.30
 _CONTROL_SNIFF_MIN_BYTES = 16
 _JSON_PRETTY_MAX_BYTES = 200_000
-_MIN_MAIN_TEXT_CHARS = 100
 
 _HTML_MEDIA_TYPES = frozenset({"text/html", "application/xhtml+xml"})
 _JSON_MEDIA_TYPES = frozenset({"application/json", "text/json"})
@@ -77,31 +71,10 @@ _BINARY_MAGIC_PREFIXES: tuple[tuple[bytes, str], ...] = (
     (b"\x00asm", "application/wasm"),
 )
 
-_STRIP_TAGS = frozenset({
-    "script",
-    "style",
-    "noscript",
-    "template",
-    "iframe",
-    "object",
-    "embed",
-})
-
-_HIDDEN_STYLE_RE = re.compile(
-    r"(?:^|;)\s*(?:"
-    r"display\s*:\s*none"
-    r"|visibility\s*:\s*hidden"
-    r"|opacity\s*:\s*0(?:\.0+)?(?=\s*(?:!important)?\s*(?:;|$))"
-    r"|font-size\s*:\s*0(?:\.0+)?(?:px|em|rem|pt|%|ex|ch|vw|vh)?(?=\s*(?:!important)?\s*(?:;|$))"
-    r"|color\s*:\s*transparent(?=\s*(?:!important)?\s*(?:;|$))"
-    r")\s*(?:!important)?\s*(?:;|$)",
-    re.IGNORECASE,
-)
 _UNTRUSTED_TAG_RE = re.compile(r"<(\s*/?\s*)(untrusted_web_content)\b", re.IGNORECASE)
 _INVISIBLE_UNICODE_RE = re.compile(
     r"[\U000e0000-\U000e007f\u202a-\u202e\u2066-\u2069\u200b-\u200f\u2060\ufeff\u061c]"
 )
-_EXCESS_NEWLINES_RE = re.compile(r"\n{3,}")
 _ALLOWED_TEXT_CONTROLS = frozenset({0x09, 0x0A, 0x0B, 0x0C, 0x0D})
 _PRINTABLE_ASCII_MIN = 0x20
 _ASCII_DEL = 0x7F
@@ -244,6 +217,8 @@ def decode_bytes(data: bytes, *, declared_charset: str | None = None) -> str:
         return data.decode("utf-8", errors="strict")
     except UnicodeDecodeError:
         pass
+    from charset_normalizer import from_bytes as detect_charset
+
     best = detect_charset(data).best()
     if best is not None:
         return str(best)
@@ -255,86 +230,12 @@ def decode_bytes(data: bytes, *, declared_charset: str | None = None) -> str:
     return data.decode("utf-8", errors="replace")
 
 
-class _SanitizedMarkdownConverter(MarkdownConverter):
-    """Markdown converter that strips embedded media and keeps image alt text only."""
-
-    def convert_img(self, el: Tag, text: str, parent_tags: set[str]) -> str:
-        alt = el.attrs.get("alt")
-        if isinstance(alt, str) and (cleaned := alt.strip()):
-            return cleaned
-        return ""
-
-
-def _is_hidden_element(tag: Tag) -> bool:
-    if tag.has_attr("hidden"):
-        return True
-    aria_hidden = tag.attrs.get("aria-hidden")
-    if isinstance(aria_hidden, str) and aria_hidden.strip().lower() == "true":
-        return True
-    style = tag.attrs.get("style")
-    return isinstance(style, str) and bool(_HIDDEN_STYLE_RE.search(style))
-
-
-def _select_main_root(soup: BeautifulSoup) -> Tag | BeautifulSoup:
-    body = soup.body
-    container: Tag | BeautifulSoup = body if body is not None else soup
-    full_text_len = len(container.get_text(" ", strip=True))
-    for selector in ("main", "article", '[role="main"]'):
-        candidate = container.select_one(selector)
-        if candidate is None:
-            continue
-        candidate_len = len(candidate.get_text(" ", strip=True))
-        if candidate_len >= _MIN_MAIN_TEXT_CHARS or (
-            full_text_len > 0 and candidate_len >= full_text_len * 0.3
-        ):
-            return candidate
-    return container
-
-
-def _absolutize_links(root: Tag | BeautifulSoup, base_url: str) -> None:
-    for anchor in root.find_all("a", href=True):
-        if not isinstance(anchor, Tag):
-            continue
-        href = anchor.attrs.get("href")
-        if not isinstance(href, str):
-            continue
-        stripped = href.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        scheme = urlsplit(stripped).scheme.lower()
-        if scheme in {"javascript", "data", "vbscript"}:
-            del anchor.attrs["href"]
-            continue
-        anchor.attrs["href"] = urljoin(base_url, stripped)
-
-
 def html_to_markdown(html: str, *, base_url: str) -> str:
     """Sanitize HTML/XHTML, extract main content, absolutize links, and render Markdown."""
-    soup = BeautifulSoup(html, "html.parser")
+    # bs4 and markdownify add about 9 MB to every app server; only an HTML fetch needs them.
+    from vibe.app_server.web_tools._html_markdown import html_to_markdown as convert
 
-    for comment in soup.find_all(string=lambda text: isinstance(text, Comment)):
-        comment.extract()
-
-    for tag in list(soup.find_all(_STRIP_TAGS)):
-        if isinstance(tag, Tag):
-            tag.decompose()
-
-    # Collect hidden elements before decomposing so tree mutation doesn't skip siblings.
-    hidden = [
-        tag
-        for tag in soup.find_all(True)
-        if isinstance(tag, Tag) and tag.attrs is not None and _is_hidden_element(tag)
-    ]
-    for tag in hidden:
-        if tag.parent is not None:
-            tag.decompose()
-
-    root = _select_main_root(soup)
-    _absolutize_links(root, base_url)
-
-    converter = _SanitizedMarkdownConverter(heading_style="ATX", bullets="-")
-    markdown = converter.convert_soup(root)
-    return _EXCESS_NEWLINES_RE.sub("\n\n", markdown).strip()
+    return convert(html, base_url=base_url)
 
 
 def format_text_body(text: str, *, media_type: str, raw_byte_length: int) -> str:
