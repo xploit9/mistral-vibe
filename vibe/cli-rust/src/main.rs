@@ -101,11 +101,7 @@ async fn run(
             }
         };
     }
-    if !cli.is_headless()
-        && (cli.run_id.is_some()
-            || cli.output_schema.is_some()
-            || !cli.require_verification.is_empty())
-    {
+    if cli.headless_flag_without_prompt() {
         eprintln!("Error: --run-id, --output-schema and --require-verification require -p or --prompt-file");
         return Ok(std::process::ExitCode::FAILURE);
     }

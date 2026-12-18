@@ -530,6 +530,14 @@ impl Cli {
         self.prompt.is_some() || self.prompt_file.is_some()
     }
 
+    /// Whether `--run-id`, `--output-schema` or `--require-verification` is given without `-p` or `--prompt-file`.
+    pub fn headless_flag_without_prompt(&self) -> bool {
+        !self.is_headless()
+            && (self.run_id.is_some()
+                || self.output_schema.is_some()
+                || !self.require_verification.is_empty())
+    }
+
     /// Whether `-p TEXT` or a non-empty `--prompt-file` already gives the prompt, so stdin is never read.
     /// An unreadable prompt file counts too: its usage error comes later.
     pub fn prompt_given(&self) -> bool {
