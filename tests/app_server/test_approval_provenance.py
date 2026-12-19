@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock, create_autospec
 
 import pytest
 
+from vibe.app_server._session_api_path import SessionApiPath
+from vibe.app_server.approvals._provenance import ApprovalProvenance
 from vibe.app_server.approvals.gate import (
     ApprovalGate,
     ApprovalPrompts,
@@ -60,7 +64,7 @@ async def test_approval_provenance_counts_only_sanitized_settled_decisions(
     gate.opened(approval)
     await gate.wait_idle()
 
-    snapshot = gate.approval_provenance().model_dump(mode="json")
+    snapshot = gate.approval_provenance("ask").model_dump(mode="json")
     assert snapshot[bucket] == {source: 1}
     assert snapshot["skip" if bucket == "execute" else "execute"] == {}
     assert snapshot["filesystem_enforcement"] is None
@@ -71,4 +75,27 @@ async def test_approval_provenance_counts_only_sanitized_settled_decisions(
     gate.opened(approval)
     await gate.wait_idle()
 
-    assert gate.approval_provenance().model_dump(mode="json") == snapshot
+    assert gate.approval_provenance("ask").model_dump(mode="json") == snapshot
+
+
+def test_session_api_provenance_uses_runtime_accept_edits_policy() -> None:
+    gate = create_autospec(ApprovalGate, instance=True)
+    gate.approval_provenance.side_effect = lambda policy: ApprovalProvenance(
+        policy_at_snapshot=policy
+    )
+    path = cast(Any, SessionApiPath.__new__(SessionApiPath))
+    path._gate = gate
+    path._adapter = SimpleNamespace(
+        _context=SimpleNamespace(sandbox_skills=None),
+        _runtime=SimpleNamespace(
+            active_approval_policy=SimpleNamespace(name="accept-edits")
+        ),
+    )
+
+    snapshot = path.approval_provenance()
+
+    assert snapshot is not None
+    assert snapshot["policy_at_snapshot"] == "accept_edits"
+    assert snapshot["filesystem_enforcement"] is False
+    assert snapshot["network_enforcement"] is False
+    gate.approval_provenance.assert_called_once_with("accept_edits")

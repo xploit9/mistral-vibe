@@ -349,17 +349,12 @@ class ApprovalGate:
     _executed: Counter[ApprovalSource] = field(default_factory=Counter)
     _skipped: Counter[ApprovalSource] = field(default_factory=Counter)
 
-    def approval_provenance(self) -> ApprovalProvenance:
+    def approval_provenance(
+        self, policy_at_snapshot: Literal["ask", "accept_edits", "smart", "bypass"]
+    ) -> ApprovalProvenance:
         """Count recorded settlements since this gate was attached."""
-        policy = (
-            "bypass"
-            if self.mode.bypass()
-            else "smart"
-            if self._uses_policy()
-            else "ask"
-        )
         return ApprovalProvenance(
-            policy_at_snapshot=policy,
+            policy_at_snapshot=policy_at_snapshot,
             execute=dict(self._executed),
             skip=dict(self._skipped),
         )

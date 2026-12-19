@@ -2374,7 +2374,18 @@ class SessionApiPath:  # noqa: PLR0904 - every Session API operation of the adap
     def approval_provenance(self) -> JsonObject | None:
         if self._gate is None:
             return None
-        snapshot = self._gate.approval_provenance()
+        match self._adapter._runtime.active_approval_policy.name:
+            case "ask":
+                policy = "ask"
+            case "accept-edits":
+                policy = "accept_edits"
+            case "smart-approve":
+                policy = "smart"
+            case "auto-approve":
+                policy = "bypass"
+            case _:
+                return None
+        snapshot = self._gate.approval_provenance(policy)
         if self._adapter._context.sandbox_skills is None:
             snapshot.filesystem_enforcement = False
             snapshot.network_enforcement = False
