@@ -17,6 +17,7 @@ from mistralai_vibe_local_harness.protocol import (
     RustCompletionHookInput,
     RustCompletionHookRetry,
     RustHarnessHookBinding,
+    RustHookPoint,
     RustHookToolCall,
     RustJsonToolArguments,
     RustModelToolCallPart,
@@ -42,10 +43,9 @@ from vibe.app_server._advisor_nudge import (
     ADVISOR_REVIEW,
     ADVISOR_REVIEW_BINDING_ID,
     AdvisorSessions,
+    _bind_after_last,
     advisor_hook_pair,
     advisor_nudge_hook,
-    merge_advisor_nudge_hook,
-    merge_advisor_review_hook,
 )
 
 _SESSION = "session-1"
@@ -386,19 +386,25 @@ async def test_a_closed_session_leaves_no_turn_state(tmp_path: Path) -> None:
     assert ADVISOR_NUDGE not in reopened
 
 
-def test_binding_takes_the_next_free_order() -> None:
+@pytest.mark.parametrize(
+    ("binding_id", "point"),
+    [
+        (ADVISOR_NUDGE_BINDING_ID, "post_tool_call"),
+        (ADVISOR_REVIEW_BINDING_ID, "post_llm_call"),
+    ],
+)
+def test_bindings_take_the_next_free_order(
+    binding_id: str, point: RustHookPoint
+) -> None:
     existing = RustHarnessHookBinding(
         id="user:0", point="post_tool_call", order=4, selector=Always()
     )
 
-    merged = merge_advisor_nudge_hook(CompiledHooks(bindings=(existing,)))
+    merged = _bind_after_last(CompiledHooks(bindings=(existing,)), binding_id, point)
 
-    assert [binding.id for binding in merged.bindings] == [
-        "user:0",
-        ADVISOR_NUDGE_BINDING_ID,
-    ]
+    assert [binding.id for binding in merged.bindings] == ["user:0", binding_id]
     assert merged.bindings[-1].order == 5
-    assert merged.bindings[-1].point == "post_tool_call"
+    assert merged.bindings[-1].point == point
 
 
 @pytest.mark.asyncio
@@ -494,21 +500,6 @@ async def test_the_finish_check_skips_off_subagents_consulted_and_tool_calls(
     assert isinstance(
         await _review(review, _final(), tmp_path), RustCompletionHookAccept
     )
-
-
-def test_review_binding_takes_the_next_free_order() -> None:
-    existing = RustHarnessHookBinding(
-        id="user:0", point="post_tool_call", order=4, selector=Always()
-    )
-
-    merged = merge_advisor_review_hook(CompiledHooks(bindings=(existing,)))
-
-    assert [binding.id for binding in merged.bindings] == [
-        "user:0",
-        ADVISOR_REVIEW_BINDING_ID,
-    ]
-    assert merged.bindings[-1].order == 5
-    assert merged.bindings[-1].point == "post_llm_call"
 
 
 def test_advisor_hooks_exempt_the_builtin_tool_from_helper_worker_rules() -> None:

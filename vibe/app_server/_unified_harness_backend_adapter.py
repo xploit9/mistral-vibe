@@ -184,7 +184,7 @@ from vibe.app_server._advisor import (
     consult_mid_turn,
     validate_advisor_selection,
 )
-from vibe.app_server._advisor_nudge import ADVISOR_NUDGE_BINDING_ID, AdvisorSessions
+from vibe.app_server._advisor_nudge import AdvisorSessions
 from vibe.app_server._agents_md_hooks import (
     AGENTS_MD_HOOK_BINDING_ID,
     access_roots_for,
@@ -2391,7 +2391,6 @@ _COLD_INTEGRATIONS_WAIT_S = 2.5
 _COLD_LOAD_RECHECK_S = 0.1
 # The hook bindings Vibe adds itself; any other ``pre_agent`` one is the user's.
 _BUILTIN_HOOK_BINDINGS: Final = frozenset({
-    ADVISOR_NUDGE_BINDING_ID,
     AGENTS_MD_HOOK_BINDING_ID,
     SESSION_START_CONTEXT_BINDING_ID,
 })

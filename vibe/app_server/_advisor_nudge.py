@@ -39,6 +39,7 @@ from mistralai_vibe_local_harness.protocol import (
     RustContentBlock,
     RustExternalToolCall,
     RustHarnessHookBinding,
+    RustHookPoint,
     RustModelToolCallPart,
     RustPostLlmCallHookResult,
     RustPostToolCallHookInput,
@@ -287,22 +288,13 @@ def advisor_hook_pair(
     )
 
 
-def merge_advisor_nudge_hook(hooks: CompiledHooks) -> CompiledHooks:
-    """Bind the nudge after the last existing binding; orders must stay unique."""
+def _bind_after_last(
+    hooks: CompiledHooks, id: str, point: RustHookPoint
+) -> CompiledHooks:
+    """Bind a builtin hook after the last existing binding; orders must stay unique."""
     binding = RustHarnessHookBinding(
-        id=ADVISOR_NUDGE_BINDING_ID,
-        point="post_tool_call",
-        order=max((binding.order for binding in hooks.bindings), default=-1) + 1,
-        selector=RustAlwaysHookSelector(),
-    )
-    return replace(hooks, bindings=(*hooks.bindings, binding))
-
-
-def merge_advisor_review_hook(hooks: CompiledHooks) -> CompiledHooks:
-    """Bind the pre-finish advisor check after the last existing binding."""
-    binding = RustHarnessHookBinding(
-        id=ADVISOR_REVIEW_BINDING_ID,
-        point="post_llm_call",
+        id=id,
+        point=point,
         order=max((binding.order for binding in hooks.bindings), default=-1) + 1,
         selector=RustAlwaysHookSelector(),
     )
@@ -318,6 +310,4 @@ __all__ = [
     "advisor_hook_pair",
     "advisor_nudge_hook",
     "advisor_review_hook",
-    "merge_advisor_nudge_hook",
-    "merge_advisor_review_hook",
 ]

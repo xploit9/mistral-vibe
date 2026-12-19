@@ -2399,8 +2399,9 @@ class HarnessProcess:
             tool_catalog_for_config,
         )
         from vibe.app_server._advisor_nudge import (
-            merge_advisor_nudge_hook,
-            merge_advisor_review_hook,
+            ADVISOR_NUDGE_BINDING_ID,
+            ADVISOR_REVIEW_BINDING_ID,
+            _bind_after_last,
         )
         from vibe.app_server._agents_md_hooks import (
             merge_agents_md_hook,
@@ -3739,8 +3740,14 @@ class HarnessProcess:
                 tool_catalog=hook_tool_catalog,
             )
             hooks = merge_client_hooks(hooks, session_client_hooks)
-            hooks = merge_advisor_review_hook(
-                merge_advisor_nudge_hook(merge_agents_md_hook(hooks))
+            hooks = _bind_after_last(
+                _bind_after_last(
+                    merge_agents_md_hook(hooks),
+                    ADVISOR_NUDGE_BINDING_ID,
+                    "post_tool_call",
+                ),
+                ADVISOR_REVIEW_BINDING_ID,
+                "post_llm_call",
             )
             scoped_post_agent_hooks, main_post_agent_hooks = _post_agent_hook_counts(
                 hook_result, plugin_hooks, session_client_hooks
