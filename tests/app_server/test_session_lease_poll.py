@@ -446,6 +446,38 @@ async def test_starts_empty_when_the_first_poll_fails(
 
 
 @pytest.mark.asyncio
+async def test_initial_busy_poll_retries_before_a_full_period(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sweep = _session_lease_poll.sweep_session_leases
+    sweeps = 0
+
+    def busy_first(root: Path, **_: bool) -> dict[str, int | None]:
+        nonlocal sweeps
+        sweeps += 1
+        if sweeps == 1:
+            raise BlockingIOError("lease directory busy")
+        return sweep(root)
+
+    monkeypatch.setattr(_session_lease_poll, "sweep_session_leases", busy_first)
+    monkeypatch.setattr(_session_lease_poll, "_LEASE_POLL_S", 30.0)
+    monkeypatch.setattr(_session_lease_poll, "_BUSY_RETRY_S", 0.05)
+    monkeypatch.setattr(_session_lease_poll, "_busy_reported", False)
+    lease = SessionLease(tmp_path, SESSION_ID).acquire()
+    updates = watch_session_leases(tmp_path)
+    try:
+        assert await anext(updates) == {}
+        assert await asyncio.wait_for(anext(updates), 0.5) == {
+            SESSION_ID: LeaseHolder(os.getpid())
+        }
+    finally:
+        await updates.aclose()
+        lease.release()
+
+    assert sweeps == 2
+
+
+@pytest.mark.asyncio
 async def test_lease_file_changes_do_not_trigger_a_recheck(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
