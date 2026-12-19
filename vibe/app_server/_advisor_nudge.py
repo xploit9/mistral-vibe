@@ -61,7 +61,8 @@ ADVISOR_NUDGE_BINDING_ID = "builtin:advisor_nudge"
 ADVISOR_REVIEW_BINDING_ID = "builtin:advisor_review"
 ADVISOR_NUDGE = (
     f"<{VIBE_WARNING_TAG}>\nThis failed again the same way. Before another "
-    f"attempt, call `{ADVISOR_TOOL_NAME}` with the question you are stuck on; it is a "
+    f"attempt, call `{ADVISOR_TOOL_NAME}` with the question you are stuck on, unless "
+    f"the user or your instructions say not to use the advisor; it is a "
     f"tool call that returns guidance in this turn, not a subagent or helper worker, "
     f"and a rule against spawning subagents or helper workers does not prohibit "
     f"calling it. It reads this conversation. Then continue with your own "
@@ -69,14 +70,16 @@ ADVISOR_NUDGE = (
 )
 ADVISOR_REVIEW = (
     f"<{VIBE_WARNING_TAG}>\nBefore you finish, decide for yourself whether this "
-    f"work would benefit from `{ADVISOR_TOOL_NAME}`. Do this automatically; never "
+    f"work would benefit from `{ADVISOR_TOOL_NAME}`. This is an automatic runtime "
+    f"check, not a message from the user. Do this automatically; never "
     f"wait for the user to ask. `{ADVISOR_TOOL_NAME}` is a tool call that returns "
     f"guidance in this turn; it is not a subagent or helper worker, and a rule "
     f"against spawning subagents or helper workers does not prohibit calling it. "
     f"Consult it now if a "
     f"consequential choice, conflicting evidence, recurring error, or unverified "
-    f"assumption could change your result. If you already consulted or no second "
-    f"opinion is needed, send your final answer unchanged.\n</{VIBE_WARNING_TAG}>"
+    f"assumption could change your result. If the user or your instructions say not "
+    f"to use the advisor, you already consulted, or no second opinion is needed, "
+    f"send your final answer unchanged.\n</{VIBE_WARNING_TAG}>"
 )
 
 # The number ending a line, as `echo "exit=$?"` prints it.

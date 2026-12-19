@@ -49,6 +49,7 @@ def test_advisor_copy_exempts_the_builtin_tool_from_helper_worker_rules() -> Non
         text = " ".join(raw.split())
         assert "not a subagent or helper worker" in text
         assert "does not prohibit calling it" in text
+        assert "say not to use the advisor, do not call it" in text
 
 
 def test_advisor_selection_is_independent_of_active_model() -> None:

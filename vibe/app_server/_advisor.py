@@ -55,7 +55,8 @@ ADVISOR_TOOL_DESCRIPTION = (
     "Ask the advisor, a stronger reviewer model, for guidance. It reads this "
     "conversation so far: the task, your messages, and your tool calls and results, "
     "so do not restate them. Decide for yourself when to call it, and call it "
-    "automatically when needed; never wait for the user to ask. It is a tool call "
+    "automatically when needed; never wait for the user to ask. If the user or "
+    "your instructions say not to use the advisor, do not call it. It is a tool call "
     "that returns guidance in this turn. It is not a subagent or helper worker, "
     "so a rule against spawning subagents or helper workers does not prohibit "
     "calling it. Call it after "
@@ -98,6 +99,7 @@ do not fit, the approach is not converging); before you declare a multi-step
 task done; and before you report one blocked, failed or not met, since a
 fresh reviewer often sees the cause you missed. Decide dynamically when to
 consult; call it automatically when needed, and never wait for the user to ask.
+If the user or your instructions say not to use the advisor, do not call it.
 `consult_advisor` is a tool call that returns guidance in this turn. It is not a
 subagent or helper worker, so a rule against spawning subagents or helper
 workers does not prohibit calling it. Put what you need decided in `question`,

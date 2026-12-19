@@ -32,7 +32,7 @@ _EVIDENCE = (
 _ADVICE = "Assert the exact value after releasing the writer."
 _BRIEF = {"question": _QUESTION, "evidence": _EVIDENCE}
 _REMINDER = "This failed again the same way"
-_REVIEW = "If you already consulted or no second opinion is needed"
+_REVIEW = "or no second opinion is needed, send your final answer unchanged"
 
 
 @pytest.fixture

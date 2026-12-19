@@ -475,3 +475,10 @@ def test_advisor_hooks_exempt_the_builtin_tool_from_helper_worker_rules() -> Non
     for text in (ADVISOR_NUDGE, ADVISOR_REVIEW):
         assert "not a subagent or helper worker" in text
         assert "does not prohibit calling it" in text
+
+
+def test_advisor_hooks_defer_to_instructions_against_the_advisor() -> None:
+    # A brief saying "Do not call the advisor" must win over the hidden prompts.
+    for text in (ADVISOR_NUDGE, ADVISOR_REVIEW):
+        assert "the user or your instructions say not to use the advisor" in text
+    assert "not a message from the user" in ADVISOR_REVIEW
