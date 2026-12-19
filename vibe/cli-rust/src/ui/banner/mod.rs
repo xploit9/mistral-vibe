@@ -82,7 +82,7 @@ impl Banner {
         let info = [
             Line::from(vec![
                 Span::styled("Mistral Vibe", brand),
-                Span::styled(format!(" v{}", config.server_version), meta),
+                Span::styled(" Version Ultimate", meta),
             ]),
             Line::from(Span::styled(model, meta)),
             Line::from(vec![

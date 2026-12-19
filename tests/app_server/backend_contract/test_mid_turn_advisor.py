@@ -32,6 +32,7 @@ _EVIDENCE = (
 _ADVICE = "Assert the exact value after releasing the writer."
 _BRIEF = {"question": _QUESTION, "evidence": _EVIDENCE}
 _REMINDER = "This failed again the same way"
+_REVIEW = "If you already consulted or no second opinion is needed"
 
 
 @pytest.fixture
@@ -90,6 +91,68 @@ async def test_configured_advisor_waits_for_the_main_model_to_request_it(
     _ = [event async for event in session.act("Explain the expected assertion.")]
 
     assert len(calls) == 2 and _MODEL not in calls
+
+
+async def test_finish_check_lets_the_main_model_choose_a_consultation(
+    backend_contract_session: AppServerSession,
+    backend_contract_mistral_api: respx.Route,
+    backend_contract_mistral_response: Callable[..., httpx.Response],
+) -> None:
+    session = backend_contract_session
+    reply = backend_contract_mistral_response
+    trace: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        messages = payload["messages"]
+        text = json.dumps(messages)
+        if payload["model"] == _MODEL:
+            trace.append("advisor")
+            assert _QUESTION in text and _ADVICE not in text
+            return reply(_ADVICE)
+        turn = max(
+            i
+            for i, message in enumerate(messages)
+            if message["role"] == "user" and _REVIEW not in json.dumps(message)
+        )
+        current = messages[turn + 1 :]
+        results = [m for m in current if m.get("role") == "tool"]
+        if not results:
+            trace.append("work")
+            return _call(reply, "todo", "inspect", {"action": "read"})
+        if "review" in {m.get("tool_call_id") for m in results}:
+            trace.append("advice delivered")
+            assert _ADVICE in text and _MODEL in text
+            return reply("Finished after advice.")
+        if _REVIEW in json.dumps(current):
+            trace.append("pre-finish check")
+            return _call(reply, _TOOL, "review", _BRIEF)
+        trace.append("unprompted final")
+        return reply("Finished without advice.")
+
+    backend_contract_mistral_api.mock(side_effect=respond)
+    await _configure(session, _MODEL)
+    _ = [event async for event in session.act("Review the cache write path.")]
+
+    assert trace == [
+        "work",
+        "unprompted final",
+        "pre-finish check",
+        "advisor",
+        "advice delivered",
+    ]
+    effects = [
+        entry for entry in session.history if isinstance(entry, PublicEffectEntry)
+    ]
+    assert [effect.detail.tool_name for effect in effects] == [
+        "vibe.todo",
+        "vibe.consult_advisor",
+    ]
+    review = effects[-1]
+    assert isinstance(review.state, CompletedEffectState)
+    assert review.detail.display.status_text == "Seeking wisdom"
+    assert review.state.display.text == f"Sought wisdom from {_MODEL}"
+    assert review.state.output_text == _ADVICE
 
 
 @pytest.mark.parametrize("first_response", ["rate_limit", "output_limit", "tool_call"])
@@ -261,9 +324,16 @@ def _fail_twice(
 
     def respond(request: httpx.Request) -> httpx.Response:
         messages = json.loads(request.content)["messages"]
-        turn = max(i for i, m in enumerate(messages) if m["role"] == "user")
-        results = [m for m in messages[turn + 1 :] if m["role"] == "tool"]
+        turn = max(
+            i
+            for i, message in enumerate(messages)
+            if message["role"] == "user" and _REVIEW not in json.dumps(message)
+        )
+        current = messages[turn + 1 :]
+        results = [m for m in current if m["role"] == "tool"]
         reminded.append(any(_REMINDER in json.dumps(m) for m in results))
+        if _REVIEW in json.dumps(current):
+            return reply("Stopped retrying.")
         if len(results) == 2:
             if second_results is not None:
                 second_results.append(json.dumps(results[-1]))
@@ -303,8 +373,10 @@ async def test_a_repeated_failure_reminds_the_main_model_to_consult(
     for _ in range(2):
         _ = [event async for event in session.act(_TASK)]
 
-    # Each turn: only the request after its second identical failure carries the reminder.
-    assert reminded == [False, False, setup == "on"] * 2
+    # Each turn: only the request after its second identical failure carries the reminder;
+    # with the advisor available, one hidden pre-finish request follows.
+    expected = [False, False, True, True] if setup == "on" else [False] * 3
+    assert reminded == expected * 2
     # Bash keeps its output in structured_content: the reminder must not hide it.
     if tool == "bash":
         assert len(second_results) == 2
@@ -331,7 +403,7 @@ async def test_a_resumed_session_still_gets_the_reminder(
     await session.resume(session.session_id)
     _ = [event async for event in session.act(_TASK)]
 
-    assert reminded == [False, False, True] * 2
+    assert reminded == [False, False, True, True] * 2
 
 
 async def test_a_status_the_command_only_prints_counts_as_a_failure(
@@ -367,4 +439,4 @@ async def test_a_status_the_command_only_prints_counts_as_a_failure(
     finally:
         await connection.host.close()
 
-    assert reminded == [False, False, True]
+    assert reminded == [False, False, True, True]

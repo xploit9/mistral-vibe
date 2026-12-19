@@ -94,45 +94,27 @@ fn a_narrow_border_drops_the_thinking_level_then_elides_then_hides_the_model_but
 }
 
 #[test]
-fn the_border_names_the_advisor_muted_and_drops_it_before_the_thinking_level() {
+fn the_border_leaves_the_advisor_out_and_keeps_the_model_and_mode_targets() {
     let mut app = App::default();
     app.session.startup_config.active_model = MODEL.into();
     app.agents.active_policy.display_name = "Accept Edits".into();
-    app.model_picker.advisor_model = Some("mistral-large-4-0".into());
     let border = |app: &App, width| composer_title::title(app, width).line.to_string();
+    let widths: [u16; 5] = [80, 55, 37, 31, 20];
 
-    let full = " mistral-medium-3.5[medium] · advisor mistral-large-4-0 · accept edits ─";
-    assert_eq!(border(&app, 73), full);
-    assert_eq!(
-        border(&app, 72),
-        " mistral-medium-3.5[medium] · advisor · accept edits ─"
-    );
-    assert_eq!(
-        border(&app, 55),
-        " mistral-medium-3.5[medium] · advisor · accept edits ─"
-    );
-    assert_eq!(
-        border(&app, 54),
-        " mistral-medium-3.5[medium] · accept edits ─"
-    );
-    assert_eq!(border(&app, 37), " mistral-medium-3.5 · accept edits ─");
-
-    // The model and the mode stay where clicks find them.
-    let title = composer_title::title(&app, 73);
-    assert_eq!(title.model, (1, 26));
-    assert_eq!(title.mode, (column(full, "accept edits"), 12));
-    let label = title
-        .line
-        .spans
-        .iter()
-        .find(|span| span.content == "advisor mistral-large-4-0");
-    assert_eq!(label.and_then(|span| span.style.fg), Some(theme::muted()));
+    app.model_picker.advisor_model = Some("mistral-large-4-0".into());
+    let with_advisor: Vec<_> = widths.iter().map(|&w| border(&app, w)).collect();
+    let full = " mistral-medium-3.5[medium] · accept edits ─";
+    assert_eq!(with_advisor[0], full);
+    assert!(!with_advisor.iter().any(|line| line.contains("advisor")));
 
     app.model_picker.advisor_model = Some(String::new());
-    assert_eq!(
-        border(&app, 80),
-        " mistral-medium-3.5[medium] · accept edits ─"
-    );
+    let without_advisor: Vec<_> = widths.iter().map(|&w| border(&app, w)).collect();
+    assert_eq!(with_advisor, without_advisor);
+
+    // The model and the mode stay where clicks find them.
+    let title = composer_title::title(&app, 80);
+    assert_eq!(title.model, (1, 26));
+    assert_eq!(title.mode, (column(full, "accept edits"), 12));
 }
 
 #[test]

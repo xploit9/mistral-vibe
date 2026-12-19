@@ -1698,12 +1698,14 @@ class HarnessProcess:
             # hooks at context build (see merge_agents_md_hook).
             from vibe.app_server._advisor_nudge import (
                 ADVISOR_NUDGE_BINDING_ID,
-                advisor_nudge_hook,
+                ADVISOR_REVIEW_BINDING_ID,
+                advisor_hook_pair,
             )
             from vibe.app_server._agents_md_hooks import agents_md_hook_handlers
 
             try:
                 builtin_hooks = agents_md_hook_handlers(self.harness_files)
+                advisor_nudge, advisor_review = advisor_hook_pair(self.advisor_sessions)
                 cast(Any, candidate).configure_hook_handlers(
                     replace(
                         builtin_hooks,
@@ -1715,9 +1717,11 @@ class HarnessProcess:
                         },
                         post_tool_call={
                             **builtin_hooks.post_tool_call,
-                            ADVISOR_NUDGE_BINDING_ID: advisor_nudge_hook(
-                                self.advisor_sessions
-                            ),
+                            ADVISOR_NUDGE_BINDING_ID: advisor_nudge,
+                        },
+                        post_llm_call={
+                            **builtin_hooks.post_llm_call,
+                            ADVISOR_REVIEW_BINDING_ID: advisor_review,
                         },
                     )
                 )
@@ -2394,7 +2398,10 @@ class HarnessProcess:
             sandbox_path,
             tool_catalog_for_config,
         )
-        from vibe.app_server._advisor_nudge import merge_advisor_nudge_hook
+        from vibe.app_server._advisor_nudge import (
+            merge_advisor_nudge_hook,
+            merge_advisor_review_hook,
+        )
         from vibe.app_server._agents_md_hooks import (
             merge_agents_md_hook,
             register_access_roots,
@@ -3732,7 +3739,9 @@ class HarnessProcess:
                 tool_catalog=hook_tool_catalog,
             )
             hooks = merge_client_hooks(hooks, session_client_hooks)
-            hooks = merge_advisor_nudge_hook(merge_agents_md_hook(hooks))
+            hooks = merge_advisor_review_hook(
+                merge_advisor_nudge_hook(merge_agents_md_hook(hooks))
+            )
             scoped_post_agent_hooks, main_post_agent_hooks = _post_agent_hook_counts(
                 hook_result, plugin_hooks, session_client_hooks
             )

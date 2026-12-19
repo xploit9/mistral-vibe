@@ -1,4 +1,4 @@
-"""The border names the advisor; `/advisor` typed during a turn waits behind it, like every idle-only command."""
+"""The border leaves the advisor out; `/advisor` typed during a turn waits behind it, like every idle-only command."""
 
 from __future__ import annotations
 
@@ -29,5 +29,5 @@ timeline: Timeline = [
     "/advisor",
     "\r",
 ]
-screen_contains = (f"advisor {_ADVISOR}", "» Waiting — /advisor runs after this turn")
-screen_excludes = ("Select Advisor Model", "cannot be queued")
+screen_contains = ("» Waiting — /advisor runs after this turn",)
+screen_excludes = ("Select Advisor Model", "cannot be queued", f"advisor {_ADVISOR}")

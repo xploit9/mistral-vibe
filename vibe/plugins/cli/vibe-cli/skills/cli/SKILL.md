@@ -116,7 +116,8 @@ Python versions the dependencies ship no wheels for yet, such as 3.15).
 
 ### Version
 
-`vibe --version` (or `-v`) prints it and exits. Not shown anywhere in-session.
+`vibe --version` (or `-v`) prints it and exits. The welcome banner reads
+`Version Ultimate` instead of a numeric server version.
 
 ### Resume
 
@@ -1044,7 +1045,7 @@ The session's PRs/MRs live on the status rail above the input box, with `enable_
 
 On narrow terminals the footer first turns the context then usage gauges into one-cell levels (`ctx ▁ 4%`), then shortens the working directory to its last folder (`…/cli-rust`), then drops the gauges' numbers. The working directory and the gauges stay.
 
-The input box's top border names the active model with its thinking level (`mistral-medium-3.5[medium]`, the level muted), then the advisor when one is set (`advisor mistral-large-4-0`, muted), before the mode label, which is colored by the agent's safety; the borders themselves are neutral. Clicking the model opens `/model`, also while a turn runs. On narrow terminals the border shortens the advisor to `advisor`, then drops it, then drops the thinking level, then elides and hides the model; the mode stays whole.
+The input box's top border names the active model with its thinking level (`mistral-medium-3.5[medium]`, the level muted), then the mode label, which is colored by the agent's safety. The borders themselves are neutral. Clicking the model opens `/model`, also while a turn runs. On narrow terminals the border drops the thinking level, then elides and hides the model. The mode stays whole. The advisor setting is not shown in the border.
 
 ## Input Queue
 

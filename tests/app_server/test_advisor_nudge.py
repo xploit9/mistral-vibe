@@ -9,9 +9,17 @@ pytest.importorskip("mistralai_vibe_local_harness.vibe")
 
 from mistralai_vibe_local_harness.protocol import (
     JsonObject,
+    RustAcceptCandidate,
     RustAlwaysHookSelector as Always,
+    RustCandidateMessage,
+    RustCompletionCandidate,
+    RustCompletionHookAccept,
+    RustCompletionHookInput,
+    RustCompletionHookRetry,
     RustHarnessHookBinding,
     RustHookToolCall,
+    RustJsonToolArguments,
+    RustModelToolCallPart,
     RustPostToolCallHookInput,
     RustProtocolError,
     RustProvidedToolCall,
@@ -21,16 +29,23 @@ from mistralai_vibe_local_harness.protocol import (
     RustToolSuccessResult,
 )
 from mistralai_vibe_local_harness.vibe import (
+    AcceptOrRetryPostLlmHandler,
     CompiledHooks,
+    HookAgentIdentity,
     HookContext,
     LocalRuntimeAdapterConfig,
+    PostToolCallHookHandler,
 )
 from vibe.app_server._advisor_nudge import (
     ADVISOR_NUDGE,
     ADVISOR_NUDGE_BINDING_ID,
+    ADVISOR_REVIEW,
+    ADVISOR_REVIEW_BINDING_ID,
     AdvisorSessions,
+    advisor_hook_pair,
     advisor_nudge_hook,
     merge_advisor_nudge_hook,
+    merge_advisor_review_hook,
 )
 
 _SESSION = "session-1"
@@ -41,14 +56,64 @@ _FAILING: JsonObject = {
 
 
 def _context(
-    tmp_path: Path, turn_id: str = "turn-1", session_id: str = _SESSION
+    tmp_path: Path,
+    turn_id: str = "turn-1",
+    session_id: str = _SESSION,
+    *,
+    agent: HookAgentIdentity | None = None,
 ) -> HookContext:
     return HookContext(
         config=LocalRuntimeAdapterConfig.at(cwd=tmp_path, roots=(tmp_path,)),
         messages=(),
         session_id=session_id,
         turn_id=turn_id,
+        agent=agent,
     )
+
+
+_MAIN = HookAgentIdentity(name="main", main=True)
+
+
+def _final() -> RustCompletionHookInput:
+    return RustCompletionHookInput(
+        candidate=RustCompletionCandidate(
+            message=RustCandidateMessage(content=[RustTextContentBlock(text="Done.")]),
+            finish_reason="stop",
+            usage=None,
+        )
+    )
+
+
+async def _review(
+    handler: AcceptOrRetryPostLlmHandler,
+    completion: RustCompletionHookInput,
+    tmp_path: Path,
+    *,
+    agent: HookAgentIdentity | None = _MAIN,
+    session_id: str = _SESSION,
+    turn_id: str = "turn-1",
+) -> RustCompletionHookAccept | RustCompletionHookRetry:
+    result = await handler(
+        completion, _context(tmp_path, turn_id, session_id, agent=agent)
+    )
+    assert isinstance(
+        result.output, (RustCompletionHookAccept, RustCompletionHookRetry)
+    )
+    return result.output
+
+
+async def _run_tool(
+    handler: PostToolCallHookHandler,
+    call: RustHookToolCall,
+    result: RustToolSuccessResult | RustToolFailureResult,
+    tmp_path: Path,
+    *,
+    session_id: str = _SESSION,
+    turn_id: str = "turn-1",
+) -> list[str]:
+    hook_input = RustPostToolCallHookInput(tool_call=call, tool_result=result)
+    out = await handler(hook_input, _context(tmp_path, turn_id, session_id))
+    return _texts(out.output.tool_result)
 
 
 def _bash(arguments: JsonObject) -> RustHookToolCall:
@@ -89,10 +154,14 @@ class _Nudge:
         self,
         call: RustHookToolCall,
         result: RustToolSuccessResult | RustToolFailureResult,
-        **context: str,
+        *,
+        session_id: str = _SESSION,
+        turn_id: str = "turn-1",
     ) -> list[str]:
         hook_input = RustPostToolCallHookInput(tool_call=call, tool_result=result)
-        out = await self.handler(hook_input, _context(self.tmp_path, **context))
+        out = await self.handler(
+            hook_input, _context(self.tmp_path, turn_id, session_id)
+        )
         return _texts(out.output.tool_result)
 
 
@@ -290,3 +359,112 @@ def test_binding_takes_the_next_free_order() -> None:
     ]
     assert merged.bindings[-1].order == 5
     assert merged.bindings[-1].point == "post_tool_call"
+
+
+@pytest.mark.asyncio
+async def test_the_finish_check_asks_the_main_model_once_after_tool_work(
+    tmp_path: Path,
+) -> None:
+    sessions: AdvisorSessions = {_SESSION: lambda: True}
+    nudge, review = advisor_hook_pair(sessions)
+
+    untouched = await _review(review, _final(), tmp_path)
+    assert isinstance(untouched, RustCompletionHookAccept)
+
+    await _run_tool(nudge, _bash({"command": "ls"}), _ran(0), tmp_path)
+    retried = await _review(review, _final(), tmp_path)
+    assert isinstance(retried, RustCompletionHookRetry)
+    [feedback] = retried.feedback
+    assert isinstance(feedback, RustTextContentBlock)
+    assert feedback.text == ADVISOR_REVIEW
+    assert feedback.meta == {"vibe.injected": True}
+    assert "never wait for the user to ask" in feedback.text
+    assert "not starting a subagent" in feedback.text
+
+    accepted = await _review(review, _final(), tmp_path)
+    assert isinstance(accepted, RustCompletionHookAccept)
+    assert isinstance(accepted.acceptance, RustAcceptCandidate)
+
+    # A new turn starts fresh: no work yet, no check; work brings it back.
+    assert isinstance(
+        await _review(review, _final(), tmp_path, turn_id="turn-2"),
+        RustCompletionHookAccept,
+    )
+    await _run_tool(
+        nudge, _bash({"command": "ls"}), _ran(0), tmp_path, turn_id="turn-2"
+    )
+    assert isinstance(
+        await _review(review, _final(), tmp_path, turn_id="turn-2"),
+        RustCompletionHookRetry,
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_finish_check_skips_off_subagents_consulted_and_tool_calls(
+    tmp_path: Path,
+) -> None:
+    off_nudge, off_review = advisor_hook_pair({_SESSION: lambda: False})
+    await _run_tool(off_nudge, _bash({"command": "ls"}), _ran(0), tmp_path)
+    assert isinstance(
+        await _review(off_review, _final(), tmp_path), RustCompletionHookAccept
+    )
+
+    nudge, review = advisor_hook_pair({_SESSION: lambda: True})
+    await _run_tool(nudge, _bash({"command": "ls"}), _ran(0), tmp_path)
+    assert isinstance(
+        await _review(
+            review,
+            _final(),
+            tmp_path,
+            agent=HookAgentIdentity(name="child", main=False),
+        ),
+        RustCompletionHookAccept,
+    )
+
+    tool_call = RustCompletionHookInput(
+        candidate=RustCompletionCandidate(
+            message=RustCandidateMessage(
+                content=[
+                    RustModelToolCallPart(
+                        id="call-2",
+                        name="file_system.bash",
+                        arguments=RustJsonToolArguments(
+                            raw='{"command":"ls"}', value={"command": "ls"}
+                        ),
+                    )
+                ]
+            ),
+            finish_reason="tool_call",
+            usage=None,
+        )
+    )
+    assert isinstance(
+        await _review(review, tool_call, tmp_path), RustCompletionHookAccept
+    )
+
+    consult = RustHookToolCall(
+        action_id="action-4",
+        call_id="call-4",
+        call=RustProvidedToolCall(
+            group_name="vibe", tool_name="consult_advisor", arguments={}
+        ),
+    )
+    await _run_tool(nudge, consult, RustToolSuccessResult(content=[]), tmp_path)
+    assert isinstance(
+        await _review(review, _final(), tmp_path), RustCompletionHookAccept
+    )
+
+
+def test_review_binding_takes_the_next_free_order() -> None:
+    existing = RustHarnessHookBinding(
+        id="user:0", point="post_tool_call", order=4, selector=Always()
+    )
+
+    merged = merge_advisor_review_hook(CompiledHooks(bindings=(existing,)))
+
+    assert [binding.id for binding in merged.bindings] == [
+        "user:0",
+        ADVISOR_REVIEW_BINDING_ID,
+    ]
+    assert merged.bindings[-1].order == 5
+    assert merged.bindings[-1].point == "post_llm_call"

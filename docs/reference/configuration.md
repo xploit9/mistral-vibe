@@ -234,16 +234,19 @@ TOML.
 new sessions. Use `/advisor` to pick a saved or session-only choice, or
 `/advisor off` to disable it. The active model still runs the session.
 
-The main model starts work immediately. During a turn, it can call
-`consult_advisor` at the hard moments: after orienting itself and before
-committing to an approach, when it is stuck, before it declares a
-multi-step task done, and before it reports one blocked, failed or not met.
+The main model starts work immediately and decides dynamically when to call
+`consult_advisor`, without waiting for the user to request a consultation.
+It is a tool call that returns guidance in the turn, not starting a subagent.
+The main model tends to call it after orienting itself and before committing
+to an approach, when it is stuck, before it declares a multi-step task done,
+and before it reports one blocked, failed or not met. `consult_advisor` also
+accepts no arguments when a general review of the work so far is enough.
 The advisor reads the session's conversation: the
 user's messages, the main model's replies, and its tool calls with their
 results, including the current turn's. It reads up to the latest 500 history
 entries. A long history keeps the first and the latest user messages and the
 newest entries, about 120,000 characters in all, with each entry shortened to
-4,000. The main model adds the question it needs decided. The
+4,000. The main model can add the question it needs decided. The
 advisor has no tools, and its answer returns as a tool result in the same
 turn. Clients show the call as "Seeking wisdom" while it runs, then "Sought
 wisdom from" the advisor model, with the advice as its body. The terminal
@@ -255,6 +258,10 @@ non-zero twice or ends by printing a non-zero `$?`, Vibe appends one reminder
 to call `consult_advisor` to that result, after the output. It adds at most one reminder per turn, and
 none after the advisor was consulted, in subagents, or when tool filters or a
 `never` permission keep the model from calling it.
+Before the main model finishes a turn that used tools, Vibe also gives it one
+hidden prompt to decide whether the work needs advice. The model still chooses
+whether to call `consult_advisor`; a turn without tool work skips this check,
+and no timer or fixed turn count triggers it.
 
 Vibe permits three such calls per turn. The advisor reasons at medium when its
 model offers that level and defaults to high or max, and has 8,192 output

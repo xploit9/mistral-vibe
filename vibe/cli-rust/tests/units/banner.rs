@@ -55,6 +55,22 @@ fn the_model_label_shows_the_display_name_and_thinking_level() {
 }
 
 #[test]
+fn the_banner_says_version_ultimate_without_the_server_version() {
+    let config = config("Medium", "off", json!({}));
+    let lines = text(&Banner::default(), &config);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.ends_with("Mistral Vibe Version Ultimate")),
+        "{lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|line| line.contains("1.0.0")),
+        "{lines:?}"
+    );
+}
+
+#[test]
 fn a_given_model_replaces_the_session_s_in_the_banner() {
     let config = config("Medium", "high", json!({}));
     let lines: Vec<String> = Banner::default()

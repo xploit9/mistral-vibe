@@ -1353,18 +1353,25 @@ session's.
 Vibe offers subagents by default. Set `enable_subagents = false` to work
 without them.
 
-When `advisor_model` selects an available model, call `consult_advisor` at
-the hard moments: after orienting yourself and before committing to an
-approach, when you are stuck, before you declare a multi-step task done, and
-before you report one blocked, failed or not met.
+When `advisor_model` selects an available model, you decide dynamically when
+to call `consult_advisor`, and you call it automatically when needed without
+waiting for the user to ask. It is a tool call that returns guidance in the
+turn, not starting a subagent. Call it at the hard moments: after orienting
+yourself and before committing to an approach, when you are stuck, before you
+declare a multi-step task done, and before you report one blocked, failed or
+not met. Calling it with no arguments requests a general review of the work.
 The advisor reads this conversation, including your tool calls and results,
-so send only the question you need decided. Give the advice serious weight;
+so send only the question you need decided, or omit it. Give the advice serious weight;
 if your evidence contradicts it, say so in one more consultation. You can
 consult up to three times per turn. The tool-free advice returns in the same
 turn and uses the shared session budget. When a tool call fails
 again with the same input and the same output, Vibe appends one reminder after
 that result's output asking you to consult before another attempt; this happens once per turn at most, and only
 while you can call `consult_advisor`. An empty `advisor_model` disables it.
+Before you finish a turn that used tools, Vibe gives you one hidden prompt to
+decide whether the work needs advice. You still choose whether to call
+`consult_advisor`; a turn without tool work skips this check. No timer or
+fixed turn count triggers it.
 
 The main agent can also start a named `vibe-advisor` for a longer consultation.
 The named advisor shares the session's subagent limits and usage budget.
