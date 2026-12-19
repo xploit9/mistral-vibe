@@ -54,6 +54,7 @@ from vibe.core.utils.file_lock import acquire_file_lock, release_file_lock
 with open(sys.argv[1], "a+b") as file:
     acquire_file_lock(file)
     print("held", flush=True)
+    sys.stdin.readline()
     time.sleep(0.15)
     release_file_lock(file)
 """
@@ -123,19 +124,25 @@ def test_windows_blocking_lock_retries_before_a_second(tmp_path: Path) -> None:
     path = tmp_path / "lease.lock"
     holder = subprocess.Popen(
         [sys.executable, "-c", _BRIEF_HOLDER, str(path)],
+        stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
     )
     try:
         assert holder.stdout is not None
+        assert holder.stdin is not None
         assert holder.stdout.readline().strip() == "held"
 
         with path.open("a+b") as file:
             started = time.monotonic()
+            holder.stdin.write("release\n")
+            holder.stdin.flush()
             acquire_file_lock(file, blocking=True)
             elapsed = time.monotonic() - started
             release_file_lock(file)
     finally:
+        if holder.stdin is not None:
+            holder.stdin.close()
         holder.wait(timeout=30)
 
     assert elapsed < 0.8
