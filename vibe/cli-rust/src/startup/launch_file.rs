@@ -18,8 +18,17 @@ pub struct LaunchFile {
     pub app_server_env: BTreeMap<String, String>,
 }
 
-pub fn parse_launch_file(text: &str) -> serde_json::Result<LaunchFile> {
-    serde_json::from_str(text)
+pub fn parse_launch_file(text: &str) -> Result<LaunchFile, String> {
+    let file: LaunchFile = serde_json::from_str(text).map_err(|error| error.to_string())?;
+    let entries = file.env.iter().chain(&file.app_server_env);
+    if entries
+        .clone()
+        .any(|(key, _)| key.is_empty() || key.contains(['=', '\0']))
+        || entries.into_iter().any(|(_, value)| value.contains('\0'))
+    {
+        return Err("environment variable names cannot be empty or contain '=' or NUL, and values cannot contain NUL".to_owned());
+    }
+    Ok(file)
 }
 
 /// Apply the running executable's launch file, if it has one. Call first in
