@@ -236,11 +236,13 @@ new sessions. Use `/advisor` to pick a saved or session-only choice, or
 
 The main model starts work immediately and decides dynamically when to call
 `consult_advisor`, without waiting for the user to request a consultation.
-It is a tool call that returns guidance in the turn, not starting a subagent.
-The main model tends to call it after orienting itself and before committing
-to an approach, when it is stuck, before it declares a multi-step task done,
-and before it reports one blocked, failed or not met. `consult_advisor` also
-accepts no arguments when a general review of the work so far is enough.
+It is a tool call that returns guidance in the turn. It is not a subagent or
+helper worker, so a rule against spawning subagents or helper workers does not
+prohibit calling it. The main model tends to call it after orienting itself and
+before committing to an approach, when it is stuck, before it declares a
+multi-step task done, and before it reports one blocked, failed or not met.
+`consult_advisor` also accepts no arguments when a general review of the work
+so far is enough.
 The advisor reads the session's conversation: the
 user's messages, the main model's replies, and its tool calls with their
 results, including the current turn's. It reads up to the latest 500 history

@@ -379,7 +379,8 @@ async def test_the_finish_check_asks_the_main_model_once_after_tool_work(
     assert feedback.text == ADVISOR_REVIEW
     assert feedback.meta == {"vibe.injected": True}
     assert "never wait for the user to ask" in feedback.text
-    assert "not starting a subagent" in feedback.text
+    assert "not a subagent or helper worker" in feedback.text
+    assert "does not prohibit calling it" in feedback.text
 
     accepted = await _review(review, _final(), tmp_path)
     assert isinstance(accepted, RustCompletionHookAccept)
@@ -468,3 +469,9 @@ def test_review_binding_takes_the_next_free_order() -> None:
     ]
     assert merged.bindings[-1].order == 5
     assert merged.bindings[-1].point == "post_llm_call"
+
+
+def test_advisor_hooks_exempt_the_builtin_tool_from_helper_worker_rules() -> None:
+    for text in (ADVISOR_NUDGE, ADVISOR_REVIEW):
+        assert "not a subagent or helper worker" in text
+        assert "does not prohibit calling it" in text

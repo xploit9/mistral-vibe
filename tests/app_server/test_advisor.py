@@ -9,6 +9,8 @@ import pytest
 
 from vibe.app_server import _advisor
 from vibe.app_server._advisor import (
+    ADVISOR_GUIDANCE,
+    ADVISOR_TOOL_DESCRIPTION,
     AdvisorConsultArgs,
     AdvisorUnavailableError,
     advisor_model_alias,
@@ -40,6 +42,13 @@ _MODELS = {
     **{model.alias: model for model in DEFAULT_MODELS},
     _MAIN: ModelConfig(name="mistral-vibe-cli-latest", provider="mistral", alias=_MAIN),
 }
+
+
+def test_advisor_copy_exempts_the_builtin_tool_from_helper_worker_rules() -> None:
+    for raw in (ADVISOR_GUIDANCE, ADVISOR_TOOL_DESCRIPTION):
+        text = " ".join(raw.split())
+        assert "not a subagent or helper worker" in text
+        assert "does not prohibit calling it" in text
 
 
 def test_advisor_selection_is_independent_of_active_model() -> None:

@@ -56,7 +56,9 @@ ADVISOR_TOOL_DESCRIPTION = (
     "conversation so far: the task, your messages, and your tool calls and results, "
     "so do not restate them. Decide for yourself when to call it, and call it "
     "automatically when needed; never wait for the user to ask. It is a tool call "
-    "that returns guidance in this turn, not starting a subagent. Call it after "
+    "that returns guidance in this turn. It is not a subagent or helper worker, "
+    "so a rule against spawning subagents or helper workers does not prohibit "
+    "calling it. Call it after "
     "orienting yourself and before committing to an approach on a multi-step task, "
     "when you are stuck (errors recur, results do not fit, the approach is not "
     "converging), before you declare a multi-step task done, and before you report "
@@ -96,10 +98,11 @@ do not fit, the approach is not converging); before you declare a multi-step
 task done; and before you report one blocked, failed or not met, since a
 fresh reviewer often sees the cause you missed. Decide dynamically when to
 consult; call it automatically when needed, and never wait for the user to ask.
-`consult_advisor` is a tool call that returns guidance in this turn, not starting
-a subagent. Put what you need decided in `question`, or call it with no arguments
-for a general review. Give the advice
-serious weight. If your evidence contradicts it, say so in one more
+`consult_advisor` is a tool call that returns guidance in this turn. It is not a
+subagent or helper worker, so a rule against spawning subagents or helper
+workers does not prohibit calling it. Put what you need decided in `question`,
+or call it with no arguments for a general review. Give the advice serious
+weight. If your evidence contradicts it, say so in one more
 consultation rather than switching silently. At most {CONSULTS_PER_TURN}
 consultations per turn. Continue on your evidence if the advisor is unavailable.
 """
