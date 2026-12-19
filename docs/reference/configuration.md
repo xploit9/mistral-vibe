@@ -256,11 +256,13 @@ turn. Clients show the call as "Seeking wisdom" while it runs, then "Sought
 wisdom from" the advisor model, with the advice as its body. The terminal
 gives it a row of its own, outside tool groups and `Worked for` groups. The
 conversation goes to the advisor model's provider, which may differ
-from the main model's. If a tool call fails again in a turn with the same
-input and the same output, numbers aside, such as a command that exits
-non-zero twice or ends by printing a non-zero `$?`, Vibe appends one reminder
-to call `consult_advisor` to that result, after the output. It adds at most one reminder per turn, and
-none after the advisor was consulted, in subagents, or when tool filters or a
+from the main model's. If a tool call fails with the same input and the same
+output a third time in a turn, timings, timestamps and long IDs aside, such as
+a command that exits non-zero three times or ends by printing a non-zero
+`$?`, Vibe appends one reminder to call `consult_advisor` to that result,
+after the output. A changed count, such as fewer failed tests, is progress and
+does not count as a repeat. It adds at most one reminder per turn, and none
+after the advisor was consulted, in subagents, or when tool filters or a
 `never` permission keep the model from calling it.
 Before the main model finishes a turn that used tools, Vibe also gives it one
 hidden prompt to decide whether the work needs advice. The model still chooses
@@ -278,7 +280,10 @@ note that it was cut. Brief provider retries and these second attempts share a
 server log records why the advisor could not run. Tool filters and
 `[tools.consult_advisor]` permissions apply to this call.
 
-For longer consultations, the main agent can start a named advisor subagent.
+While `consult_advisor` is offered and not denied, for longer consultations the
+main agent can start a named advisor subagent. When tool filters disable
+`consult_advisor`, or a `never` permission denies it, neither the advisor
+guidance nor the `vibe-advisor` agent type is offered.
 A finished named advisor stays idle for follow-up questions. Advice uses the
 shared session budget when a limit is set. The subagent switch and available-model
 policy apply to the advisor.
