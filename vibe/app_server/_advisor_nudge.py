@@ -4,9 +4,10 @@ The advisor runs only during difficult work, when the main model calls
 ``consult_advisor``. Smaller models seldom decide to, so these hooks give the
 decision concrete moments without timers or turn counts:
 
-- A post-tool hook appends one reminder when a tool call fails again in a turn
-  with the same input and the same output, digits aside. A rerun whose output
-  changed is progress, not a repeat. A failure is a failed tool result, or a
+- A post-tool hook appends one reminder when a tool call fails the same way a
+  third time in a turn: the same input, and the same output once timings,
+  timestamps and long IDs are set aside. A rerun whose output changed is
+  progress, not a repeat. A failure is a failed tool result, or a
   command whose ``returncode`` is not zero or that timed out. A command that
   reports ``$?`` itself (``pytest; echo "exit=$?"``) exits 0, so its last output
   line's number is taken as its status.
@@ -84,8 +85,11 @@ ADVISOR_REVIEW = (
 
 # The number ending a line, as `echo "exit=$?"` prints it.
 _ECHOED_STATUS = re.compile(r"(-?\d+)\s*$")
-# Timings, timestamps and process ids differ between two runs of the same failure.
-_DIGITS = re.compile(r"\d+")
+# Timings, timestamps and long IDs differ between two runs of the same failure;
+# counts stay, so a failing test count that changes is progress.
+_DIGITS = re.compile(r"\d+(?:[.:]\d+)+|\d{4,}")
+# Repeated failures in a turn are counted; the reminder comes on the third.
+_REMIND_AFTER_FAILURES = 3
 
 # Whether each open main session has an advisor now, by session id.
 type AdvisorSessions = dict[str, Callable[[], bool]]
@@ -94,7 +98,7 @@ type AdvisorSessions = dict[str, Callable[[], bool]]
 @dataclass
 class _Turn:
     turn_id: str | None
-    failed: set[int] = field(default_factory=set)
+    failed: dict[int, int] = field(default_factory=dict)
     nudged: bool = False
     consulted: bool = False
     worked: bool = False
@@ -222,8 +226,8 @@ def advisor_nudge_hook(
         )
         # Hashed: a turn may fail many times with long output.
         repeat = hash((_signature(call), _DIGITS.sub("#", output)))
-        if repeat not in turn.failed:
-            turn.failed.add(repeat)
+        failures = turn.failed[repeat] = turn.failed.get(repeat, 0) + 1
+        if failures < _REMIND_AFTER_FAILURES:
             return _passthrough(result)
         turn.nudged = True
         # shortcut: Core's large-output check counts this output twice (here and in

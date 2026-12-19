@@ -313,12 +313,12 @@ async def test_mid_turn_advisor_respects_controls_and_fails_open(
         assert cancelled.is_set()
 
 
-def _fail_twice(
+def _fail_thrice(
     reply: Callable[..., httpx.Response],
     tool: str,
     arguments: dict[str, str],
     reminded: list[bool],
-    second_results: list[str] | None = None,
+    third_results: list[str] | None = None,
 ) -> Callable[[httpx.Request], httpx.Response]:
     """A model that repeats one failing call per turn, noting where the reminder shows."""
 
@@ -334,9 +334,9 @@ def _fail_twice(
         reminded.append(any(_REMINDER in json.dumps(m) for m in results))
         if _REVIEW in json.dumps(current):
             return reply("Stopped retrying.")
-        if len(results) == 2:
-            if second_results is not None:
-                second_results.append(json.dumps(results[-1]))
+        if len(results) == 3:
+            if third_results is not None:
+                third_results.append(json.dumps(results[-1]))
             return reply("Stopped retrying.")
         return _call(reply, tool, f"{tool}-{len(reminded)}", arguments)
 
@@ -358,10 +358,10 @@ async def test_a_repeated_failure_reminds_the_main_model_to_consult(
 ) -> None:
     session = backend_contract_session
     reminded: list[bool] = []
-    second_results: list[str] = []
+    third_results: list[str] = []
     backend_contract_mistral_api.mock(
-        side_effect=_fail_twice(
-            backend_contract_mistral_response, tool, arguments, reminded, second_results
+        side_effect=_fail_thrice(
+            backend_contract_mistral_response, tool, arguments, reminded, third_results
         )
     )
     await _configure(session, "" if setup == "off" else _MODEL, deny=setup == "denied")
@@ -373,14 +373,14 @@ async def test_a_repeated_failure_reminds_the_main_model_to_consult(
     for _ in range(2):
         _ = [event async for event in session.act(_TASK)]
 
-    # Each turn: only the request after its second identical failure carries the reminder;
-    # with the advisor available, one hidden pre-finish request follows.
-    expected = [False, False, True, True] if setup == "on" else [False] * 3
+    # Each turn: only the request after its third identical failure carries the
+    # reminder; with the advisor available, one hidden pre-finish request follows.
+    expected = [False, False, False, True, True] if setup == "on" else [False] * 4
     assert reminded == expected * 2
     # Bash keeps its output in structured_content: the reminder must not hide it.
     if tool == "bash":
-        assert len(second_results) == 2
-        assert all("returncode" in result for result in second_results)
+        assert len(third_results) == 2
+        assert all("returncode" in result for result in third_results)
 
 
 async def test_a_resumed_session_still_gets_the_reminder(
@@ -391,7 +391,7 @@ async def test_a_resumed_session_still_gets_the_reminder(
     session = backend_contract_persistent_session
     reminded: list[bool] = []
     backend_contract_mistral_api.mock(
-        side_effect=_fail_twice(
+        side_effect=_fail_thrice(
             backend_contract_mistral_response,
             "read_file",
             {"path": "absent.txt"},
@@ -403,7 +403,7 @@ async def test_a_resumed_session_still_gets_the_reminder(
     await session.resume(session.session_id)
     _ = [event async for event in session.act(_TASK)]
 
-    assert reminded == [False, False, True, True] * 2
+    assert reminded == [False, False, False, True, True] * 2
 
 
 async def test_a_status_the_command_only_prints_counts_as_a_failure(
@@ -425,7 +425,7 @@ async def test_a_status_the_command_only_prints_counts_as_a_failure(
     )
     reminded: list[bool] = []
     backend_contract_mistral_api.mock(
-        side_effect=_fail_twice(
+        side_effect=_fail_thrice(
             backend_contract_mistral_response,
             "bash",
             {"command": '(exit 3); echo "exit=$?"'},
@@ -439,4 +439,4 @@ async def test_a_status_the_command_only_prints_counts_as_a_failure(
     finally:
         await connection.host.close()
 
-    assert reminded == [False, False, True, True]
+    assert reminded == [False, False, False, True, True]
