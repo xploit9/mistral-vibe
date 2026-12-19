@@ -45,12 +45,15 @@ _MODELS = {
 }
 
 
-def test_advisor_copy_exempts_the_builtin_tool_from_helper_worker_rules() -> None:
-    for raw in (ADVISOR_GUIDANCE, ADVISOR_TOOL_DESCRIPTION):
-        text = " ".join(raw.split())
-        assert "not a subagent or helper worker" in text
-        assert "does not prohibit calling it" in text
-        assert "say not to use the advisor, do not call it" in text
+def test_advisor_tool_description_exempts_the_builtin_tool_from_worker_rules() -> None:
+    description = " ".join(ADVISOR_TOOL_DESCRIPTION.split())
+    assert "not a subagent or helper worker" in description
+    assert "does not prohibit calling it" in description
+    assert "say not to use the advisor, do not call it" in description
+
+    guidance = " ".join(ADVISOR_GUIDANCE.split())
+    assert "not a subagent or helper worker" not in guidance
+    assert "Continue on your evidence if the advisor is unavailable." in guidance
 
 
 def test_advisor_selection_is_independent_of_active_model() -> None:
