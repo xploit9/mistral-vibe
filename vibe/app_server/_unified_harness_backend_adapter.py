@@ -181,6 +181,7 @@ from vibe.app_server._advisor import (
     ADVISOR_GUIDANCE,
     ADVISOR_MODEL_PATH,
     ADVISOR_TOOL_NAME,
+    AdvisorHistory,
     consult_mid_turn,
     validate_advisor_selection,
 )
@@ -7222,14 +7223,14 @@ class UnifiedHarnessBackendHostAdapter:  # noqa: PLR0904 - implements app-server
                 )
         await self._restore_host_after_failed_relocation(prepared.backend)
 
-    async def _advisor_history(self, session_id: str) -> list[PublicHistoryEntry]:
+    async def _advisor_history(self, session_id: str) -> AdvisorHistory:
         """The conversation the advisor reads: the Session's projected history, this
         turn included. The tool is root-only; a closed Session sends its question only.
         """
         adapter = self._adapters.get(session_id)
         if adapter is None or adapter._closed:
-            return []
-        return await adapter._read_history_entries()
+            return AdvisorHistory(())
+        return await adapter.read_advisor_history()
 
     def _app_server_tools(self, context: UnifiedSessionContext) -> AppServerTools:
         """The tools the app server runs for a Session of ``context``."""
@@ -28201,6 +28202,14 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
         """Read the latest projected history entries (bounded to 500)."""
         state = await self._read_page_state(self.session_id)
         return state.history or []
+
+    async def read_advisor_history(self) -> AdvisorHistory:
+        """Read the latest history with whether older entries exist beyond it."""
+        state = await self._read_page_state(self.session_id)
+        return AdvisorHistory(
+            state.history or [],
+            has_older_entries=state.history_before_cursor is not None,
+        )
 
     def _stop_turn_end_observers(self) -> None:
         """At close: replies owed to other Sessions, a parked project move and
