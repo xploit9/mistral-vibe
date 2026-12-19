@@ -17654,7 +17654,7 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             await self._rebind_unpromoted_agent_types(was_ephemeral=was_ephemeral)
             await self._tell_context_change(
                 ADVISOR_GUIDANCE.strip()
-                if advisor
+                if advisor and self._can_consult_advisor()
                 else "The advisor is off. Continue without consulting it."
             )
         self._telemetry.send_config_updated(

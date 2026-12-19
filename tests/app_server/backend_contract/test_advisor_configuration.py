@@ -3,10 +3,13 @@ from __future__ import annotations
 from collections.abc import Callable
 import json
 from pathlib import Path
+import tomllib
+from typing import Any
 
 import httpx
 import pytest
 import respx
+import tomli_w
 
 from vibe.app_server.host import AppServerHost
 from vibe.app_server.models import CompletedEffectState, PublicEffectEntry
@@ -29,6 +32,55 @@ async function main() {
   return "Advisor did not settle";
 }
 """
+
+
+@pytest.mark.both_paths
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["on", "disabled", "denied"])
+async def test_the_advisor_guidance_and_agent_type_follow_the_tool(
+    mode: str,
+    config_dir: Path,
+    backend_contract_host: AppServerHost,
+    backend_contract_mistral_api: respx.Route,
+    backend_contract_mistral_response: Callable[..., httpx.Response],
+) -> None:
+    config_file = config_dir / "config.toml"
+    config = tomllib.loads(config_file.read_text(encoding="utf-8"))
+    config["advisor_model"] = _MODEL
+    if mode == "disabled":
+        config["disabled_tools"] = ["consult_advisor"]
+    elif mode == "denied":
+        config["tools"] = {"consult_advisor": {"permission": "never"}}
+    config_file.write_text(tomli_w.dumps(config), encoding="utf-8")
+
+    bodies: list[dict[str, Any]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return backend_contract_mistral_response("Done.")
+
+    backend_contract_mistral_api.mock(side_effect=respond)
+    session = await backend_contract_host.open_session()
+    try:
+        _ = [event async for event in session.act("Say done.")]
+    finally:
+        await session.close()
+
+    [body] = bodies
+    system = "\n".join(
+        message["content"]
+        for message in body["messages"]
+        if message["role"] == "system"
+    )
+    tools = [tool["function"]["name"] for tool in body.get("tools", [])]
+    if mode == "on":
+        assert "## Advisor" in system
+        assert "`vibe-advisor`" in system
+        assert "consult_advisor" in tools
+    else:
+        assert "## Advisor" not in system
+        assert "vibe-advisor" not in system
+        assert "consult_advisor" not in tools
 
 
 @pytest.mark.one_path

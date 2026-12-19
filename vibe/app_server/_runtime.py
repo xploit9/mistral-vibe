@@ -114,6 +114,7 @@ from vibe.app_server._projection import (
 )
 from vibe.app_server._provided_tools import (
     TODO_TOOL_NAME,
+    advisor_tool_available,
     effective_web_search_permission,
     enter_worktree_offered,
     has_explicit_web_search_config,
@@ -308,6 +309,11 @@ def _web_search_available(
     ) and not has_explicit_web_search_config(config):
         return False
     return True
+
+
+def _offered_advisor_profile(config: VibeConfigSchema) -> AgentProfile | None:
+    """The advisor profile, only while its tool is offered and not denied."""
+    return advisor_profile(config) if advisor_tool_available(config) else None
 
 
 def _command_tool_name(mode: _CommandEnvironmentMode) -> str:
@@ -3221,7 +3227,7 @@ class HarnessProcess:
             )
 
             plugin_agents = session_plugins.materialized.resolution.agents
-            advisor = advisor_profile(config)
+            advisor = _offered_advisor_profile(config)
             if capabilities.subagents:
                 workspace_types = session_agent_type_sources(
                     agent_view, advisor=advisor
@@ -4078,7 +4084,7 @@ class HarnessProcess:
             agent_types=(
                 (
                     lambda: session_agent_type_sources(
-                        agents, advisor=advisor_profile(config)
+                        agents, advisor=_offered_advisor_profile(config)
                     )
                 )
                 if agent_tools is not None and agents is not None
@@ -4277,7 +4283,9 @@ class HarnessProcess:
             # agent file edited mid-session reaches the next bind.
             agent_types=lambda: session_agent_type_sources(
                 agents,
-                advisor=advisor_profile(session_config.config_orchestrator.config),
+                advisor=_offered_advisor_profile(
+                    session_config.config_orchestrator.config
+                ),
             ),
             agent_rejections=lambda: workspace_agent_rejections(agents),
             sandbox_skills=self._sandbox_skills,
