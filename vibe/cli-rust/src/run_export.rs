@@ -5,6 +5,10 @@
 //! `journal`, the subagents' entries in `subagents`, and the config redaction
 //! in `redact`; this module is the public facade.
 
+use std::fs;
+use std::io;
+use std::path::Path;
+
 mod journal;
 mod model;
 mod receipts;
@@ -38,3 +42,14 @@ pub const SUBAGENTS_DIRNAME: &str = "subagents";
 /// The session writer's metadata file, whose config snapshot holds the
 /// unredacted effective config.
 pub const METADATA_FILENAME: &str = "meta.json";
+
+pub(super) fn require_absent(dir: &Path, name: &str) -> io::Result<()> {
+    match fs::symlink_metadata(dir.join(name)) {
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "run claim or export already exists",
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}

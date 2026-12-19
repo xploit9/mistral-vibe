@@ -28,14 +28,7 @@ pub fn check_export_destination(dir: &Path, run_id: Option<&str>) -> io::Result<
         }
         None => RUN_CLAIM_FILENAME,
     };
-    match fs::symlink_metadata(dir.join(name)) {
-        Ok(_) => Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "run claim or export already exists",
-        )),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
-    }
+    super::require_absent(dir, name)
 }
 
 /// Write the export atomically, with no replacement for a claimed run.

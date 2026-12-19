@@ -126,11 +126,13 @@ pub struct Cli {
 
     /// On every exit, write export.json (Vibe version, effective config,
     /// token usage, cost, stop reason, outcome) and a copy of the session
-    /// journal (session/) to DIR.
+    /// journal (session/) to DIR. Keep it outside the fingerprinted worktree,
+    /// or git-ignored.
     #[arg(long = "output-dir", value_name = "DIR", overrides_with = "output_dir")]
     pub output_dir: Option<PathBuf>,
 
     /// Include verification receipts from this JSON file in the run export.
+    /// Keep it outside the fingerprinted worktree, or git-ignored.
     #[arg(long, requires = "output_dir")]
     pub verification_receipts: Option<PathBuf>,
 

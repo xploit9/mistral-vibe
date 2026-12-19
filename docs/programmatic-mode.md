@@ -105,15 +105,19 @@ vibe --prompt-file task.md --output events --output-dir jobs/build-42 --run-id b
 vibe --run-status jobs/build-42
 ```
 
-The first invocation publishes `run-claim.json` before it connects to the app
-server. A retry targeting that directory exits before calling the model.
+The first invocation publishes `run-claim.json`, including its PID and process
+start time, before it connects to the app server. A retry targeting that
+directory exits before calling the model.
 The claim remains after the worker exits. A new job uses a separate directory.
 Keep the directory available and use the same CLI version across launchers
 sharing it.
 
 `--run-status DIR` reads a JSON status object without starting a session.
-`unsettled` means there is a claim and the matching final export has yet to
-appear. This includes an interrupted process that left no final export.
+`unsettled` means the claimed process is still running and the matching final
+export has yet to appear. `abandoned` means the recorded process exited, or its
+PID now belongs to a process with a different start time, and no final export
+was written. A claim from an older CLI without process identity remains
+`unsettled`.
 `settled` adds the originating `session_id`, `outcome` and `exit_code`.
 Malformed or mismatched files make the status command fail. Its own exit code
 reports whether reading status succeeded.

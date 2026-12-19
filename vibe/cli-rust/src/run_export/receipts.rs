@@ -77,13 +77,16 @@ pub fn read_verification_receipts(
     if !fs::metadata(path)?.is_file() {
         return Err(invalid("verification receipts require a regular JSON file"));
     }
-    let mut data = Vec::new();
-    File::open(path)?
-        .take(MAX_RECEIPT_BYTES + 1)
-        .read_to_end(&mut data)?;
-    if data.len() as u64 > MAX_RECEIPT_BYTES {
-        return Err(invalid("verification receipts exceed 64 KiB"));
-    }
+    let data = match crate::utils::local_file::read_regular(path, MAX_RECEIPT_BYTES, true) {
+        Ok(data) => data,
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+            return Err(invalid("verification receipts require a regular JSON file"));
+        }
+        Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
+            return Err(invalid("verification receipts exceed 64 KiB"));
+        }
+        Err(error) => return Err(error),
+    };
     let claims: Vec<ReceiptClaim> =
         serde_json::from_slice(&data).map_err(|_| invalid("invalid verification receipt JSON"))?;
     if claims.len() > MAX_RECEIPTS || claims.iter().any(|claim| !claim.valid()) {
@@ -92,7 +95,13 @@ pub fn read_verification_receipts(
     if claims.is_empty() {
         return Ok(Vec::new());
     }
-    let current = cwd.and_then(|cwd| verification_tree_fingerprint(cwd).ok());
+    let current = cwd.and_then(|cwd| match verification_tree_fingerprint(cwd) {
+        Ok(fingerprint) => Some(fingerprint),
+        Err(error) => {
+            eprintln!("Warning: verification worktree fingerprint could not be read: {error}");
+            None
+        }
+    });
     Ok(claims
         .into_iter()
         .map(|claim| claim.receipt(current.as_deref()))

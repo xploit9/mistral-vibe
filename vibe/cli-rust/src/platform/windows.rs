@@ -71,7 +71,8 @@ fn owned() -> MutexGuard<'static, bool> {
     OWNED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn use_vt_input() -> bool {
+/// Whether this process runs in an Orca terminal that preserves VT input framing.
+pub fn in_orca_terminal() -> bool {
     std::env::var_os("ORCA_TERMINAL_HANDLE").is_some_and(|handle| !handle.is_empty())
 }
 
@@ -79,7 +80,7 @@ fn use_vt_input() -> bool {
 pub fn configure_vt_input() -> bool {
     let mut owned = owned();
     *owned = true;
-    set_console_input_flag(ENABLE_VIRTUAL_TERMINAL_INPUT, use_vt_input())
+    set_console_input_flag(ENABLE_VIRTUAL_TERMINAL_INPUT, in_orca_terminal())
 }
 
 /// Restore the input mode that the caller had before the TUI took over.
@@ -87,7 +88,7 @@ pub fn restore_vt_input(changed: bool) {
     let mut owned = owned();
     *owned = false;
     if changed {
-        set_console_input_flag(ENABLE_VIRTUAL_TERMINAL_INPUT, !use_vt_input());
+        set_console_input_flag(ENABLE_VIRTUAL_TERMINAL_INPUT, !in_orca_terminal());
     }
 }
 
@@ -105,7 +106,7 @@ pub fn keep_input_mode() {
             set_input_flag(
                 input.as_raw_handle(),
                 ENABLE_VIRTUAL_TERMINAL_INPUT,
-                use_vt_input(),
+                in_orca_terminal(),
             );
         }
     });
