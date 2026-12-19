@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -43,6 +44,18 @@ with open(sys.argv[1], "a+b") as file:
         acquire_file_lock(file)
     except BlockingIOError:
         sys.exit(3)
+"""
+
+_BRIEF_HOLDER = """
+import sys
+import time
+from vibe.core.utils.file_lock import acquire_file_lock, release_file_lock
+
+with open(sys.argv[1], "a+b") as file:
+    acquire_file_lock(file)
+    print("held", flush=True)
+    time.sleep(0.15)
+    release_file_lock(file)
 """
 
 _PINNED_NS = 1_000_000 * 1_000_000_000
@@ -82,9 +95,9 @@ def _size_and_mtime(path: Path) -> tuple[int, int]:
     return status.st_size, status.st_mtime_ns
 
 
-@pytest.mark.parametrize(("blocking", "expected_mode"), [(False, 2), (True, 1)])
+@pytest.mark.parametrize("blocking", [False, True])
 def test_windows_locking_uses_a_one_byte_region(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, blocking: bool, expected_mode: int
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, blocking: bool
 ) -> None:
     calls: list[tuple[int, int]] = []
     fake_msvcrt = SimpleNamespace(
@@ -101,8 +114,31 @@ def test_windows_locking_uses_a_one_byte_region(
         file_lock_module.acquire_file_lock(file, blocking=blocking)
         file_lock_module.release_file_lock(file)
 
-    assert calls == [(expected_mode, 1), (fake_msvcrt.LK_UNLCK, 1)]
+    assert calls == [(fake_msvcrt.LK_NBLCK, 1), (fake_msvcrt.LK_UNLCK, 1)]
     assert path.read_bytes() == b""
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows file locking")
+def test_windows_blocking_lock_retries_before_a_second(tmp_path: Path) -> None:
+    path = tmp_path / "lease.lock"
+    holder = subprocess.Popen(
+        [sys.executable, "-c", _BRIEF_HOLDER, str(path)],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout is not None
+        assert holder.stdout.readline().strip() == "held"
+
+        with path.open("a+b") as file:
+            started = time.monotonic()
+            acquire_file_lock(file, blocking=True)
+            elapsed = time.monotonic() - started
+            release_file_lock(file)
+    finally:
+        holder.wait(timeout=30)
+
+    assert elapsed < 0.8
 
 
 @pytest.mark.parametrize("blocking", [False, True])
