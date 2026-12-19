@@ -12,6 +12,7 @@ from vibe.app_server._advisor import (
     ADVISOR_GUIDANCE,
     ADVISOR_TOOL_DESCRIPTION,
     AdvisorConsultArgs,
+    AdvisorHistory,
     AdvisorUnavailableError,
     advisor_model_alias,
     advisor_profile,
@@ -44,12 +45,15 @@ _MODELS = {
 }
 
 
-def test_advisor_copy_exempts_the_builtin_tool_from_helper_worker_rules() -> None:
-    for raw in (ADVISOR_GUIDANCE, ADVISOR_TOOL_DESCRIPTION):
-        text = " ".join(raw.split())
-        assert "not a subagent or helper worker" in text
-        assert "does not prohibit calling it" in text
-        assert "say not to use the advisor, do not call it" in text
+def test_advisor_tool_description_exempts_the_builtin_tool_from_worker_rules() -> None:
+    description = " ".join(ADVISOR_TOOL_DESCRIPTION.split())
+    assert "not a subagent or helper worker" in description
+    assert "does not prohibit calling it" in description
+    assert "say not to use the advisor, do not call it" in description
+
+    guidance = " ".join(ADVISOR_GUIDANCE.split())
+    assert "not a subagent or helper worker" not in guidance
+    assert "Continue on your evidence if the advisor is unavailable." in guidance
 
 
 def test_advisor_selection_is_independent_of_active_model() -> None:
@@ -177,15 +181,9 @@ def test_the_transcript_keeps_both_requests_and_the_newest_entries_within_budget
 
     transcript = render_transcript(history, budget=20_000)
 
-    # The current turn alone overflows; its request still survives with the first one.
-    parts = transcript.split("\n\n")
-    assert parts[:4] == [
-        "[user]\nTASK: fix the cache",
-        "[... 5 entries omitted ...]",
-        "[user]\nNOW: also fix the reader",
-        parts[3],
-    ]
-    assert parts[3].startswith("[... ") and parts[3].endswith(" entries omitted ...]")
+    assert transcript.startswith("[user]\nTASK: fix the cache")
+    assert "[user]\nNOW: also fix the reader" in transcript
+    assert "[... 46 entries omitted ...]" in transcript
     assert transcript.endswith("[assistant]\nLAST: the write is stale")
     assert '[tool bash] {"command": "pytest"}' in transcript
     assert "characters cut" in transcript
@@ -193,6 +191,40 @@ def test_the_transcript_keeps_both_requests_and_the_newest_entries_within_budget
     assert "still running" not in transcript
     assert len(transcript) < 20_000 + 300
     assert render_transcript([]) == ""
+
+
+def test_the_transcript_keeps_an_orca_brief_in_the_opening_budget() -> None:
+    pointer = _message(
+        "user", "Get your task via `orca orchestration brief --dispatch ctx_test`."
+    )
+    brief_text = (
+        "TASK: fix the advisor context\n"
+        + "a" * 3_000
+        + "BRIEF-SENTINEL: keep the Orca task for the advisor"
+        + "b" * 6_000
+    )
+    history: list[PublicHistoryEntry] = [
+        pointer,
+        _effect(brief_text),
+        *(_message("assistant", f"newer {i} " + "x" * 5_000) for i in range(100)),
+    ]
+
+    transcript = render_transcript(history)
+
+    assert "BRIEF-SENTINEL: keep the Orca task for the advisor" in transcript
+    assert "newer 99 " in transcript
+    assert "[... " in transcript and " entries omitted ...]" in transcript
+
+
+def test_the_transcript_marks_older_history_before_its_first_kept_entry() -> None:
+    transcript = render_transcript(
+        [_message("user", "latest window entry")], has_older_entries=True
+    )
+
+    assert transcript == (
+        "[... older entries omitted ...]\n\n[user]\nlatest window entry"
+    )
+    assert render_transcript([], has_older_entries=True) == ""
 
 
 @pytest.mark.asyncio
@@ -208,6 +240,11 @@ async def test_a_consultation_sends_the_conversation_or_falls_back_to_the_questi
     async def conversation() -> list[PublicHistoryEntry]:
         return [_message("user", "TASK: fix the cache")]
 
+    async def capped() -> AdvisorHistory:
+        return AdvisorHistory(
+            [_message("user", "TASK: fix the cache")], has_older_entries=True
+        )
+
     async def unreadable() -> list[PublicHistoryEntry]:
         raise RuntimeError("closed")
 
@@ -218,6 +255,7 @@ async def test_a_consultation_sends_the_conversation_or_falls_back_to_the_questi
     )
     for history, question in [
         (conversation, "Which test?"),
+        (capped, "Which test?"),
         (unreadable, "Which test?"),
         (None, ""),
     ]:
@@ -231,8 +269,11 @@ async def test_a_consultation_sends_the_conversation_or_falls_back_to_the_questi
         )
         assert result.advice == "advice"
 
-    with_history, unread, bare = briefs
+    with_history, with_older, unread, bare = briefs
     assert with_history.startswith("Conversation so far\n[user]\nTASK: fix the cache")
+    assert with_older.startswith(
+        "Conversation so far\n[... older entries omitted ...]\n\n[user]\nTASK: fix the cache"
+    )
     assert with_history.endswith("Question\nWhich test?")
     assert unread == "Question\nWhich test?"
     assert bare.startswith("Question\nNone given.")

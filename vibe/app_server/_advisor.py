@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from functools import partial
 from http import HTTPStatus
 import json
@@ -76,7 +76,9 @@ _RETRY_START_SECONDS = 6
 _OUTPUT_TOKENS = 8_192
 _REVIEW_THINKING = "medium"
 # The conversation the advisor reads: about 30k tokens, each entry clipped.
+# The opening quarter keeps the task even when later work fills the transcript.
 _TRANSCRIPT_CHARS = 120_000
+_OPENING_ENTRY_CHARS = 8_000
 _ENTRY_CHARS = 4_000
 _NOTE_CHARS = 8_000
 _NO_QUESTION = "None given. Review where the work stands and say what to do next."
@@ -88,25 +90,10 @@ _ANSWER_NOW = (
 )
 _CUT_OFF = "\n\n[The advice was cut off at the advisor's output limit.]"
 ADVISOR_GUIDANCE = (
-    f"""\
+    """\
 ## Advisor
 
-`consult_advisor` asks a stronger reviewer model that reads this conversation:
-the task, your messages, and your tool calls and results. Call it, when
-available, at the hard moments: after orienting yourself and before committing
-to an approach on a multi-step task; when you are stuck (errors recur, results
-do not fit, the approach is not converging); before you declare a multi-step
-task done; and before you report one blocked, failed or not met, since a
-fresh reviewer often sees the cause you missed. Decide dynamically when to
-consult; call it automatically when needed, and never wait for the user to ask.
-If the user or your instructions say not to use the advisor, do not call it.
-`consult_advisor` is a tool call that returns guidance in this turn. It is not a
-subagent or helper worker, so a rule against spawning subagents or helper
-workers does not prohibit calling it. Put what you need decided in `question`,
-or call it with no arguments for a general review. Give the advice serious
-weight. If your evidence contradicts it, say so in one more
-consultation rather than switching silently. At most {CONSULTS_PER_TURN}
-consultations per turn. Continue on your evidence if the advisor is unavailable.
+Continue on your evidence if the advisor is unavailable.
 """
     + """
 For a longer consultation that needs follow-up messages, use
@@ -132,6 +119,14 @@ you need its answer. If the child failed, is gone, or did not reply within that
 budget, proceed with your evidence. The final decision is yours.
 """
 )
+
+
+@dataclass(frozen=True, slots=True)
+class AdvisorHistory:
+    entries: Sequence[PublicHistoryEntry]
+    has_older_entries: bool = False
+
+
 _REVIEW_INSTRUCTIONS = """\
 You are the advisor: a stronger reviewer that a coding agent consults at hard
 moments, before it commits to an approach, when it is stuck, and before it
@@ -402,31 +397,55 @@ def _entry_text(entry: PublicHistoryEntry) -> str | None:
 
 
 def render_transcript(
-    history: Sequence[PublicHistoryEntry], budget: int = _TRANSCRIPT_CHARS
+    history: Sequence[PublicHistoryEntry],
+    budget: int = _TRANSCRIPT_CHARS,
+    *,
+    has_older_entries: bool = False,
 ) -> str:
-    """The conversation as the advisor reads it: the first entry, the latest user
-    message and the newest entries that fit ``budget``, each clipped, gaps marked.
+    """The conversation as the advisor reads it: the oldest entries up to a
+    quarter of ``budget``, the latest user message and the newest entries that
+    fit, each clipped, gaps marked.
     """
-    parts = [
-        _clip(text, _ENTRY_CHARS) for entry in history if (text := _entry_text(entry))
+    texts = [
+        (_clip(text, _OPENING_ENTRY_CHARS), _clip(text, _ENTRY_CHARS))
+        for entry in history
+        if (text := _entry_text(entry))
     ]
-    users = [i for i, part in enumerate(parts) if part.startswith("[user]\n")]
-    kept = {0, *users[-1:]} if parts else set[int]()
-    used = sum(len(parts[i]) for i in kept)
-    for i in reversed(range(len(parts))):
+    if not texts:
+        return ""
+    users = [
+        i for i, (opening, _) in enumerate(texts) if opening.startswith("[user]\n")
+    ]
+    pinned = {users[-1]} if users else set[int]()
+    opening_budget = budget // 4
+    kept: dict[int, str] = {}
+    used = 0
+    for i, (part, _) in enumerate(texts):
+        if kept and used + len(part) > opening_budget:
+            break
+        kept[i] = part
+        used += len(part)
+    for i in pinned:
         if i in kept:
             continue
-        if used + len(parts[i]) > budget:
+        part = texts[i][1]
+        kept[i] = part
+        used += len(part)
+    for i in reversed(range(len(texts))):
+        if i in kept:
+            continue
+        part = texts[i][1]
+        if used + len(part) > budget:
             break
-        kept.add(i)
-        used += len(parts[i])
-    out: list[str] = []
+        kept[i] = part
+        used += len(part)
+    out = ["[... older entries omitted ...]"] if has_older_entries else []
     previous = -1
-    for i in [*sorted(kept), len(parts)]:
+    for i in [*sorted(kept), len(texts)]:
         if i - previous > 1:
             out.append(f"[... {i - previous - 1} entries omitted ...]")
-        if i < len(parts):
-            out.append(parts[i])
+        if i < len(texts):
+            out.append(kept[i])
         previous = i
     return "\n\n".join(out)
 
@@ -435,7 +454,8 @@ async def consult_mid_turn(
     args: AdvisorConsultArgs,
     *,
     session_id: str,
-    history: Callable[[], Awaitable[Sequence[PublicHistoryEntry]]] | None,
+    history: Callable[[], Awaitable[AdvisorHistory | Sequence[PublicHistoryEntry]]]
+    | None,
     config: VibeConfigSchema,
     credentials_for: Callable[[str], ProviderCredentialProvider] | None,
     budget: SharedCompletionBudget | None,
@@ -456,7 +476,14 @@ async def consult_mid_turn(
         transcript = ""
         if history is not None:
             try:
-                transcript = render_transcript(await history())
+                loaded = await history()
+                transcript = (
+                    render_transcript(
+                        loaded.entries, has_older_entries=loaded.has_older_entries
+                    )
+                    if isinstance(loaded, AdvisorHistory)
+                    else render_transcript(loaded)
+                )
             except Exception as exc:
                 logger.warning(
                     "Advisor could not read the session history (%s)",

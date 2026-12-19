@@ -27,6 +27,8 @@ import time
 from typing import Any, cast
 import uuid
 
+from vibe.app_server._advisor import _OPENING_ENTRY_CHARS, _clip
+
 VIBE_HOME = Path(os.environ.get("VIBE_HOME") or Path.home() / ".vibe")
 ROOT = VIBE_HOME / "logs/session/unified"
 DAYS = 7
@@ -97,7 +99,7 @@ def _walk_blocks(
             "kind": "effect",
             "tool": block.get("name") or "tool",
             "input": arguments if isinstance(arguments, dict) else {"value": arguments},
-            "output": _text(result.get("content")),
+            "output": _clip(_text(result.get("content")), _OPENING_ENTRY_CHARS),
             "failed": result.get("outcome") == "failure",
         })
     return cases
@@ -125,11 +127,17 @@ def build(out: Path) -> None:
             role = message.get("role")
             if role == "user" and item.get("source") == "history":
                 if text := _text(message.get("content")).strip():
-                    entries.append({"kind": "user", "text": text})
+                    entries.append({
+                        "kind": "user",
+                        "text": _clip(text, _OPENING_ENTRY_CHARS),
+                    })
             elif role == "assistant":
                 blocks = message.get("content") or []
                 if text := _text(blocks).strip():
-                    entries.append({"kind": "assistant", "text": text})
+                    entries.append({
+                        "kind": "assistant",
+                        "text": _clip(text, _OPENING_ENTRY_CHARS),
+                    })
                 cases += _walk_blocks(
                     blocks if isinstance(blocks, list) else [],
                     results,
@@ -325,6 +333,8 @@ def score(paths: list[str]) -> None:
     for path in paths:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
         rows = data["rows"]
+        if not rows:
+            continue
         useful = stub = failed = cut = 0
         kinds: dict[str, int] = {}
         for row in rows:
