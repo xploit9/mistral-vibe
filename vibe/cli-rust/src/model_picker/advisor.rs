@@ -14,7 +14,7 @@ use super::{open_mode, Event, Mode, OFF_LABEL};
 
 /// Resolve a direct argument against the same catalogue the picker offers.
 pub fn advisor_alias<'a>(app: &App, input: &'a str) -> Option<&'a str> {
-    if input == "off" {
+    if input.eq_ignore_ascii_case("off") {
         return Some("");
     }
     app.model_picker
