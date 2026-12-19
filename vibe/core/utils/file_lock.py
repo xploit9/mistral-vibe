@@ -12,6 +12,8 @@ from typing import Any, cast
 from vibe.core.paths._vibe_home import VIBE_HOME
 
 _POLL_SECONDS = 0.005
+_WINDOWS_LOCK_WAIT_S = 10.0
+_WINDOWS_LOCK_RETRY_S = 0.02
 
 
 def acquire_file_lock(
@@ -32,13 +34,18 @@ def acquire_file_lock(
         msvcrt = cast(Any, __import__("msvcrt"))
 
         # Raw lseek: the lock starts at the descriptor's position.
-        os.lseek(file.fileno(), 0, os.SEEK_SET)
-        try:
-            mode = msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK
-            msvcrt.locking(file.fileno(), mode, 1)
-        except OSError as exc:
-            raise BlockingIOError from exc
-        return
+        descriptor = file.fileno()
+        deadline = time.monotonic() + (_WINDOWS_LOCK_WAIT_S if blocking else 0)
+        while True:
+            os.lseek(descriptor, 0, os.SEEK_SET)
+            try:
+                msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+            except OSError as exc:
+                if time.monotonic() >= deadline:
+                    raise BlockingIOError from exc
+                time.sleep(_WINDOWS_LOCK_RETRY_S)
+            else:
+                return
     import fcntl
 
     try:

@@ -121,6 +121,7 @@ async def watch_session_leases(
 ) -> AsyncGenerator[dict[str, LeaseHolder | None]]:
     wake = asyncio.Event()
     exits = _HolderExits(asyncio.get_running_loop(), lambda _session_ids: wake.set())
+    skipped = False
     try:
         failing = False
         try:
@@ -128,13 +129,13 @@ async def watch_session_leases(
         except BlockingIOError:
             _report_busy()
             held = {}
+            skipped = True
         except OSError:
             logger.warning("Session lease poll failed", exc_info=True)
             held = {}
             failing = True
         exits.follow(held)
         yield dict(held)
-        skipped = False
         while True:
             # A skipped round retries soon, so a busy moment does not cost a period.
             pause = (

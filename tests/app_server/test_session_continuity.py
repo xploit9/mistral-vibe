@@ -201,6 +201,42 @@ def test_interruption_receipt_preserves_queue_identity_and_marks_unfinished_call
     assert "queued prompt" not in live.details()
 
 
+@pytest.mark.parametrize(
+    ("first_turn_id", "expected"), [("turn", True), ("later", False)]
+)
+def test_interruption_receipt_marks_partial_history_only_at_the_turn_edge(
+    first_turn_id: str, expected: bool
+) -> None:
+    state = PublicSessionState.model_validate({
+        "event_id": 1,
+        "session": {
+            "id": "session",
+            "status": {"type": "idle"},
+            "created_at": 0,
+            "updated_at": 1,
+        },
+        "history_before_cursor": "older",
+        "history": [
+            {
+                "id": "entry",
+                "session_id": "session",
+                "turn_id": first_turn_id,
+                "type": "message",
+                "role": "user",
+                "source": "turn_start",
+                "content": [{"type": "text", "text": "Continue"}],
+                "created_at": 1,
+                "updated_at": 1,
+                "generation_status": "completed",
+            }
+        ],
+    })
+
+    receipt = interruption_receipt(state, "turn", previous_process=False)
+
+    assert receipt.tool_history_partial is expected
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("session_api", [False, True], ids=["direct", "session_api"])
 async def test_live_interrupt_receipt_keeps_queued_input(

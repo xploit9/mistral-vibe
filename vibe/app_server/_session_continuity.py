@@ -96,9 +96,10 @@ def interruption_receipt(
     state: PublicSessionState, turn_id: str, *, previous_process: bool
 ) -> InterruptionReceipt:
     """Report recorded tool outcomes and leave unknown external effects uncertain."""
+    history = state.history or []
     effects = [
         entry
-        for entry in state.history or []
+        for entry in history
         if isinstance(entry, PublicEffectEntry)
         and entry.turn_id == turn_id
         and entry.tool_call_id is not None
@@ -118,7 +119,12 @@ def interruption_receipt(
         turn_id=turn_id,
         tool_calls=calls,
         tool_history_partial=(
-            state.history_before_cursor is not None or len(effects) > _MAX_RECEIPT_CALLS
+            (
+                state.history_before_cursor is not None
+                and bool(history)
+                and history[0].turn_id == turn_id
+            )
+            or len(effects) > _MAX_RECEIPT_CALLS
         ),
         queued_item_ids=[item.id for item in queue.items],
         queue_paused=queue.paused,

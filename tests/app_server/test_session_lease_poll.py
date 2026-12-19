@@ -5,13 +5,13 @@ from collections.abc import AsyncGenerator
 import json
 import os
 from pathlib import Path
+import signal
 import sys
 import time
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
-from mistralai_vibe_local_harness.vibe import _storage
 from mistralai_vibe_local_harness.vibe._storage import SessionLease
 from vibe.app_server import _session_lease_poll
 from vibe.app_server._session_lease_poll import (
@@ -48,7 +48,7 @@ def _poll_rarely(monkeypatch: pytest.MonkeyPatch) -> None:
 
 async def _hold_lease_in_another_process(
     root: Path, session_id: str = SESSION_ID
-) -> asyncio.subprocess.Process:
+) -> tuple[asyncio.subprocess.Process, int]:
     holder = await asyncio.create_subprocess_exec(
         sys.executable,
         "-c",
@@ -59,16 +59,26 @@ async def _hold_lease_in_another_process(
         stdout=asyncio.subprocess.PIPE,
     )
     assert holder.stdout is not None
-    assert await holder.stdout.readline() == b"held\n"
-    return holder
+    assert (await holder.stdout.readline()).strip() == b"held"
+    diagnostic = root / "active" / f"{session_id}.lock.json"
+    return holder, cast(
+        int, json.loads(diagnostic.read_text(encoding="utf-8"))["process_id"]
+    )
+
+
+def _kill_holder(holder: asyncio.subprocess.Process, process_id: int) -> None:
+    if os.name == "nt" and process_id != holder.pid:
+        os.kill(process_id, signal.SIGTERM)
+        return
+    holder.kill()
 
 
 @pytest.mark.asyncio
 async def test_reports_held_leases_then_each_change(tmp_path: Path) -> None:
-    holder = await _hold_lease_in_another_process(tmp_path)
+    holder, holder_pid = await _hold_lease_in_another_process(tmp_path)
     updates = watch_session_leases(tmp_path)
     try:
-        assert await anext(updates) == {SESSION_ID: LeaseHolder(holder.pid)}
+        assert await anext(updates) == {SESSION_ID: LeaseHolder(holder_pid)}
 
         lease = SessionLease(tmp_path, OTHER_SESSION_ID).acquire()
         try:
@@ -86,7 +96,7 @@ async def test_reports_held_leases_then_each_change(tmp_path: Path) -> None:
     finally:
         await updates.aclose()
         if holder.returncode is None:
-            holder.kill()
+            _kill_holder(holder, holder_pid)
             await holder.wait()
 
 
@@ -116,13 +126,13 @@ async def test_reports_a_holder_killed_without_releasing_and_removes_its_files(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _poll_rarely(monkeypatch)
-    holder = await _hold_lease_in_another_process(tmp_path)
+    holder, holder_pid = await _hold_lease_in_another_process(tmp_path)
     lease = SessionLease(tmp_path, SESSION_ID)
     updates = watch_session_leases(tmp_path)
     try:
-        assert await anext(updates) == {SESSION_ID: LeaseHolder(holder.pid)}
+        assert await anext(updates) == {SESSION_ID: LeaseHolder(holder_pid)}
 
-        holder.kill()
+        _kill_holder(holder, holder_pid)
         await holder.wait()
 
         assert await asyncio.wait_for(anext(updates), 5) == {SESSION_ID: None}
@@ -135,14 +145,14 @@ async def test_reports_a_holder_killed_without_releasing_and_removes_its_files(
 
 @pytest.mark.asyncio
 async def test_rechecks_a_holder_whose_process_cannot_be_read(tmp_path: Path) -> None:
-    holder = await _hold_lease_in_another_process(tmp_path)
+    holder, holder_pid = await _hold_lease_in_another_process(tmp_path)
     diagnostic = tmp_path / "active" / f"{SESSION_ID}.lock.json"
     diagnostic.write_text("not json", encoding="utf-8")
     updates = watch_session_leases(tmp_path)
     try:
         assert await anext(updates) == {SESSION_ID: LeaseHolder(None)}
 
-        holder.kill()
+        _kill_holder(holder, holder_pid)
         await holder.wait()
 
         assert await asyncio.wait_for(anext(updates), 5) == {SESSION_ID: None}
@@ -152,7 +162,7 @@ async def test_rechecks_a_holder_whose_process_cannot_be_read(tmp_path: Path) ->
 
 @pytest.mark.asyncio
 async def test_reports_a_new_holder_process_of_a_held_lease(tmp_path: Path) -> None:
-    holder = await _hold_lease_in_another_process(tmp_path)
+    holder, holder_pid = await _hold_lease_in_another_process(tmp_path)
     bystander = await asyncio.create_subprocess_exec(
         sys.executable,
         "-c",
@@ -162,7 +172,7 @@ async def test_reports_a_new_holder_process_of_a_held_lease(tmp_path: Path) -> N
     diagnostic = tmp_path / "active" / f"{SESSION_ID}.lock.json"
     updates = watch_session_leases(tmp_path)
     try:
-        assert await anext(updates) == {SESSION_ID: LeaseHolder(holder.pid)}
+        assert await anext(updates) == {SESSION_ID: LeaseHolder(holder_pid)}
 
         replacement = diagnostic.with_suffix(".tmp")
         replacement.write_text(
@@ -252,11 +262,10 @@ async def test_keeps_watching_after_a_failed_poll(
 
 HOLD_REGISTRY = """
 import sys
-import time
 from pathlib import Path
-from mistralai_vibe_local_harness.vibe._storage import _lease_directory_lock
+from vibe.core.session.session_lease import lease_directory_lock
 
-with _lease_directory_lock(Path(sys.argv[1])):
+with lease_directory_lock(Path(sys.argv[1])):
     print("held", flush=True)
     sys.stdin.read()
 """
@@ -286,10 +295,10 @@ async def test_a_sweep_that_must_not_wait_fails_at_once_on_a_busy_registry(
     # Do
     started = asyncio.get_running_loop().time()
     with pytest.raises(BlockingIOError):
-        _storage.sweep_session_leases(tmp_path, wait=False)
+        session_lease.sweep_session_leases(tmp_path, wait=False)
     elapsed = asyncio.get_running_loop().time() - started
     waiting = asyncio.create_task(
-        asyncio.to_thread(_storage.sweep_session_leases, tmp_path)
+        asyncio.to_thread(session_lease.sweep_session_leases, tmp_path)
     )
     await asyncio.sleep(0.3)
     holder.stdin.close()
@@ -367,11 +376,10 @@ async def test_a_skipped_poll_retries_before_a_full_period(
 HOLD_REGISTRY_BRIEFLY = """
 import sys
 import time
-import time
 from pathlib import Path
-from mistralai_vibe_local_harness.vibe._storage import _lease_directory_lock
+from vibe.core.session.session_lease import lease_directory_lock
 
-with _lease_directory_lock(Path(sys.argv[1])):
+with lease_directory_lock(Path(sys.argv[1])):
     print("held", flush=True)
     time.sleep(0.2)
 """
@@ -399,7 +407,9 @@ async def test_a_waiting_open_takes_the_registry_soon_after_it_is_freed(
 
     # Do
     started = asyncio.get_running_loop().time()
-    lease = await asyncio.to_thread(SessionLease(tmp_path, SESSION_ID).acquire)
+    lease = await asyncio.to_thread(
+        session_lease.SessionLease(tmp_path, SESSION_ID).acquire
+    )
     elapsed = asyncio.get_running_loop().time() - started
     lease.release()
     await holder.wait()
@@ -433,6 +443,38 @@ async def test_starts_empty_when_the_first_poll_fails(
     finally:
         await updates.aclose()
         lease.release()
+
+
+@pytest.mark.asyncio
+async def test_initial_busy_poll_retries_before_a_full_period(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sweep = _session_lease_poll.sweep_session_leases
+    sweeps = 0
+
+    def busy_first(root: Path, **_: bool) -> dict[str, int | None]:
+        nonlocal sweeps
+        sweeps += 1
+        if sweeps == 1:
+            raise BlockingIOError("lease directory busy")
+        return sweep(root)
+
+    monkeypatch.setattr(_session_lease_poll, "sweep_session_leases", busy_first)
+    monkeypatch.setattr(_session_lease_poll, "_LEASE_POLL_S", 30.0)
+    monkeypatch.setattr(_session_lease_poll, "_BUSY_RETRY_S", 0.05)
+    monkeypatch.setattr(_session_lease_poll, "_busy_reported", False)
+    lease = SessionLease(tmp_path, SESSION_ID).acquire()
+    updates = watch_session_leases(tmp_path)
+    try:
+        assert await anext(updates) == {}
+        assert await asyncio.wait_for(anext(updates), 0.5) == {
+            SESSION_ID: LeaseHolder(os.getpid())
+        }
+    finally:
+        await updates.aclose()
+        lease.release()
+
+    assert sweeps == 2
 
 
 @pytest.mark.asyncio
@@ -471,7 +513,7 @@ async def test_lease_file_changes_do_not_trigger_a_recheck(
 async def test_rechecks_a_holder_whose_diagnostic_names_another_live_process(
     tmp_path: Path,
 ) -> None:
-    holder = await _hold_lease_in_another_process(tmp_path)
+    holder, holder_pid = await _hold_lease_in_another_process(tmp_path)
     bystander = await asyncio.create_subprocess_exec(
         sys.executable,
         "-c",
@@ -484,7 +526,7 @@ async def test_rechecks_a_holder_whose_diagnostic_names_another_live_process(
     try:
         assert await anext(updates) == {SESSION_ID: LeaseHolder(bystander.pid)}
 
-        holder.kill()
+        _kill_holder(holder, holder_pid)
         await holder.wait()
 
         assert await asyncio.wait_for(anext(updates), 5) == {SESSION_ID: None}

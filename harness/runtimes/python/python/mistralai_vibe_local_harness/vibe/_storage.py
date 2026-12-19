@@ -3050,16 +3050,12 @@ def session_is_live(root: Path, session_id: str) -> bool:
         return False
 
 
-def sweep_session_leases(root: Path, *, wait: bool = True) -> dict[str, int | None]:
-    """Map each held session to its holder's process ID, deleting unheld lease files.
-
-    With ``wait=False``, raise ``BlockingIOError`` at once when another process
-    holds the registry lock, instead of waiting for it.
-    """
+def sweep_session_leases(root: Path) -> dict[str, int | None]:
+    """Map each held session to its holder's process ID, deleting unheld lease files."""
     directory = root / "active"
     if not directory.is_dir():
         return {}
-    with _lease_directory_lock(directory, blocking=wait):
+    with _lease_directory_lock(directory):
         return _sweep_lease_directory(directory)
 
 
