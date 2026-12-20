@@ -348,13 +348,14 @@ async def test_a_skipped_poll_retries_before_a_full_period(
     *Assert*: The retry after the busy round came well inside a poll period.
     """
     # Prepare
-    monkeypatch.setattr(_session_lease_poll, "_LEASE_POLL_S", 0.5)
+    monkeypatch.setattr(_session_lease_poll, "_LEASE_POLL_S", 0.1)
     monkeypatch.setattr(_session_lease_poll, "_BUSY_RETRY_S", 0.05, raising=False)
     calls: list[float] = []
 
     def sweep(_root: Path, *, wait: bool = True) -> dict[str, int | None]:
         calls.append(time.monotonic())
         if len(calls) == 2:
+            monkeypatch.setattr(_session_lease_poll, "_LEASE_POLL_S", 30.0)
             raise BlockingIOError("lease directory busy")
         return {SESSION_ID: 1} if len(calls) > 2 else {}
 
@@ -370,7 +371,7 @@ async def test_a_skipped_poll_retries_before_a_full_period(
 
     # Assert
     assert len(calls) == 3
-    assert calls[2] - calls[1] < 0.2
+    assert calls[2] - calls[1] < 5.0
 
 
 HOLD_REGISTRY_BRIEFLY = """
@@ -467,7 +468,7 @@ async def test_initial_busy_poll_retries_before_a_full_period(
     updates = watch_session_leases(tmp_path)
     try:
         assert await anext(updates) == {}
-        assert await asyncio.wait_for(anext(updates), 0.5) == {
+        assert await asyncio.wait_for(anext(updates), 5.0) == {
             SESSION_ID: LeaseHolder(os.getpid())
         }
     finally:
