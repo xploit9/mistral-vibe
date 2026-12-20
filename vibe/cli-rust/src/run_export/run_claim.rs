@@ -131,6 +131,14 @@ pub(super) fn verify_run_claim(dir: &Path, id: &str) -> io::Result<()> {
 /// Read the recorded outcome once an export agrees with the claim.
 pub fn read_run_status(dir: &Path) -> io::Result<RunStatus> {
     let (id, owner) = read_run_claim(dir)?;
+    let alive = match owner {
+        Some((pid, start_time)) => match process_start_time(pid) {
+            Ok(Some(current)) if current == start_time => Some(true),
+            Ok(_) => Some(false),
+            Err(_) => None,
+        },
+        None => None,
+    };
 
     let state = match read_artifact::<ExportStatus>(&dir.join(EXPORT_FILENAME), MAX_EXPORT_BYTES)? {
         Some(export) => {
@@ -146,13 +154,9 @@ pub fn read_run_status(dir: &Path) -> io::Result<RunStatus> {
                 session_id: export.session_id,
             }
         }
-        None => match owner {
-            Some((pid, start_time)) => match process_start_time(pid) {
-                Ok(Some(current)) if current == start_time => RunState::Unsettled,
-                Ok(_) => RunState::Abandoned,
-                Err(_) => RunState::Unsettled,
-            },
-            None => RunState::Unsettled,
+        None => match alive {
+            Some(false) => RunState::Abandoned,
+            _ => RunState::Unsettled,
         },
     };
     Ok(RunStatus {
