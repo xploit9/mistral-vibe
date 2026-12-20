@@ -545,3 +545,19 @@ def test_turn_notification_follows_the_turn_status(
 
     # Assert
     assert (notification.type if notification else None) == expected
+
+
+def test_a_stale_hook_binding_is_reported_once(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from mistralai_vibe_local_harness.vibe import _local_actions
+
+    monkeypatch.setattr(_local_actions, "_stale_bindings", set())
+    registry = {"user:kept": "handler"}
+    with caplog.at_level("WARNING"):
+        for _ in range(3):
+            resolved = _local_actions._resolve_hooks(
+                ["user:gone", "user:kept"], registry
+            )
+            assert resolved == [("user:kept", "handler")]
+    assert caplog.text.count("Skipping hook binding 'user:gone'") == 1

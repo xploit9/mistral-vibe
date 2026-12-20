@@ -133,11 +133,17 @@ impl Transcript {
         self.opens_steps(index).then(|| format!("{KEY_PREFIX}{id}"))
     }
 
-    /// A shown row of the user's own (a prompt, a steer, a `!` command, answers) or a goal notice: the steps after it form a new group.
+    /// A shown row that stands apart: the steps after it form a new group.
     fn opens_steps(&self, index: usize) -> bool {
-        let stands_apart =
-            self.is_users(index) || goal_notice::is_server_goal(&self.entries[index]);
-        stands_apart && !self.is_hidden(index)
+        self.stands_apart(index) && !self.is_hidden(index)
+    }
+
+    /// A row of the user's own (a prompt, a steer, a `!` command, answers), a goal notice or an advisor consultation.
+    fn stands_apart(&self, index: usize) -> bool {
+        let stored = &self.entries[index];
+        self.is_users(index)
+            || goal_notice::is_server_goal(stored)
+            || super::grouping::is_advisor(&stored.typed)
     }
 
     /// The last step of `details` that paints a row: a folded tool group paints only its first call.
@@ -166,11 +172,10 @@ impl Transcript {
             || stored.raw["outcome"]["cause"] == "interrupt"
     }
 
-    /// Whether the entry at `index` folds into its turn's group: a painted row not of the user's own nor a goal notice.
+    /// Whether the entry at `index` folds into its turn's group: a painted row that does not stand apart.
     fn in_details(&self, index: usize) -> bool {
         let stored = &self.entries[index];
-        !self.is_users(index)
-            && !goal_notice::is_server_goal(stored)
+        !self.stands_apart(index)
             && !self.is_hidden(index)
             && !super::grouping::renders_nothing(&stored.typed, stored.local)
     }

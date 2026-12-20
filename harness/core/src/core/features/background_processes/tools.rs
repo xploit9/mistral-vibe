@@ -48,7 +48,8 @@ struct ProcessOutputInput {
     from: ProcessOutputFrom,
     #[schemars(default, range(min = 0))]
     cursor: i64,
-    #[schemars(default, range(min = 0, max = 30_000))]
+    /// How long to wait for new output, in milliseconds. One call waits at most 30000; a larger value waits 30000. To wait longer, call again with `nextCursor`.
+    #[schemars(default, range(min = 0))]
     wait_ms: i64,
     #[schemars(default = "default_max_bytes", range(min = 1))]
     max_bytes: i64,
@@ -425,9 +426,14 @@ mod tests {
         assert_eq!(max_bytes["default"], json!(16_000));
         assert_eq!(max_bytes["minimum"], json!(1));
         assert!(max_bytes.get("maximum").is_none());
-        assert_eq!(
-            output.input_schema["properties"]["waitMs"]["maximum"],
-            json!(30_000)
+        // A longer wait is cut to 30 s by the runtime instead of being refused.
+        let wait_ms = &output.input_schema["properties"]["waitMs"];
+        assert!(wait_ms.get("maximum").is_none());
+        assert!(
+            wait_ms["description"]
+                .as_str()
+                .unwrap()
+                .contains("at most 30000")
         );
         assert_eq!(
             list.input_schema,

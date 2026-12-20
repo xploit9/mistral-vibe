@@ -784,6 +784,10 @@ not run yet: Vibe reports them as a config issue.
 In the CLI, `/hooks` lists these files and the plugin hooks, and adds, edits
 or deletes the hooks of the two `hooks.toml` files (see `vibe-cli:cli`).
 
+A resumed session uses the current `hooks.toml` files. A session left
+mid-turn keeps its old hooks until that turn ends, then takes the current ones
+from its next turn.
+
 A duplicate `name` across the two files is reported as a config issue and the
 project entry wins. Config-load errors (invalid TOML, missing required
 fields) surface in the TUI as warnings and the offending hook is skipped.
@@ -1162,13 +1166,17 @@ with grep, file reading and skill loading. It starts this profile by passing
 parent's tool restrictions and the profile narrows them further.
 Pass the task in `message`. A named profile supplies the child's instructions.
 
-When `advisor_model` selects an available model, start by gathering your own
-evidence. Call `consult_advisor` once during the turn if evidence conflicts,
-a failure keeps recurring, or a consequential choice remains uncertain. Send
-a focused question and the evidence that matters. The tool-free advice returns
-in the same turn and uses the shared session budget. When a tool call fails
-again with the same input, Vibe appends one reminder to that result asking you
-to consult before another attempt; this happens once per turn at most, and only
+When `advisor_model` selects an available model, call `consult_advisor` at
+the hard moments: after orienting yourself and before committing to an
+approach, when you are stuck, before you declare a multi-step task done, and
+before you report one blocked, failed or not met.
+The advisor reads this conversation, including your tool calls and results,
+so send only the question you need decided. Give the advice serious weight;
+if your evidence contradicts it, say so in one more consultation. You can
+consult up to three times per turn. The tool-free advice returns in the same
+turn and uses the shared session budget. When a tool call fails
+again with the same input and the same output, Vibe appends one reminder after
+that result's output asking you to consult before another attempt; this happens once per turn at most, and only
 while you can call `consult_advisor`. An empty `advisor_model` disables it.
 
 The main agent can also start a named `vibe-advisor` for a longer consultation.

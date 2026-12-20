@@ -20098,6 +20098,111 @@ async def test_resume_compiles_hooks_against_the_session_cwd(tmp_path: Path) -> 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("rebind_fails", [False, True])
+async def test_a_session_resumed_mid_turn_takes_the_current_hooks_once_idle(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, rebind_fails: bool
+) -> None:
+    """*Prepare*: A session started under hook A, resumed under hook B the way a
+        session left mid-turn is (the resume does not rebind it).
+    *Do*: Start the next Turn.
+    *Assert*: The Core and the stored metadata now carry B; if the swap fails,
+        both keep A, the Turn still starts, and one warning says why.
+    """
+    vibe_runtime = pytest.importorskip("mistralai_vibe_local_harness.vibe")
+    from mistralai_vibe_local_harness.vibe import (
+        ForeignHookDefinition,
+        compile_foreign_hooks,
+    )
+    from mistralai_vibe_local_harness.vibe._host import UnifiedHarnessSessionBackendHost
+    from mistralai_vibe_local_harness.vibe._runtime import DurableSessionRuntime
+    from mistralai_vibe_local_harness.vibe._storage import UnifiedSessionStore
+    from vibe.app_server._unified_harness_backend_adapter import adapt_harness_host
+
+    def hooks(name: str) -> Any:
+        return compile_foreign_hooks(
+            [
+                ForeignHookDefinition(
+                    name=name, point="post_tool", command="true", source="project"
+                )
+            ],
+            tool_catalog=lambda: [],
+        )
+
+    hook_a, hook_b = hooks("a"), hooks("b")
+    config = build_test_vibe_config(
+        session_logging=SessionLoggingConfig(enabled=True, save_dir=str(tmp_path))
+    )
+
+    def host_with(compiled: Any) -> Any:
+        return adapt_harness_host(
+            vibe_runtime.create_harness_host(),
+            _test_session_runtime_builder(config, hooks=compiled),
+            session_hosts=NO_SESSION_HOSTS,
+            session_leases=SharedSessionLeases(),
+            listed_rows=ListedRows(),
+        )
+
+    def turn(session_id: str) -> TurnStartParams:
+        return TurnStartParams(
+            session_id=session_id, message=[TextContentBlock(text="hi")]
+        )
+
+    first = host_with(hook_a)
+    started = cast(Any, (await first.start(SessionStartParams())).backend)
+    session_id = started.session_id
+    await started.start_turn(turn(session_id))  # saves the session
+    await first.shutdown()
+
+    def bound_ids(bindings: Any) -> set[str]:
+        return {binding.id for binding in bindings or ()}
+
+    ids_a, ids_b = bound_ids(hook_a.bindings), bound_ids(hook_b.bindings)
+    assert ids_a and ids_b and not ids_a & ids_b
+    second = host_with(hook_b)
+    with contextlib.ExitStack() as stack:
+        # A left Turn is never rebound at resume: stand in for one.
+        stack.enter_context(
+            patch.object(
+                UnifiedHarnessSessionBackendHost,
+                "_rebind_hook_bindings",
+                lambda _self, _store, stored, _bindings: stored,
+            )
+        )
+        if rebind_fails:
+            stack.enter_context(
+                patch.object(
+                    DurableSessionRuntime,
+                    "rebind_hooks",
+                    AsyncMock(side_effect=RuntimeError("no swap")),
+                )
+            )
+        resumed = cast(
+            Any,
+            (await second.resume(SessionResumeParams(session_id=session_id))).backend,
+        )
+        runtime = resumed._session._runtime_for_host()
+        assert ids_a <= bound_ids(runtime.config.capabilities.hook_bindings)
+
+        await resumed.start_turn(turn(session_id))
+
+        kept, gone = (ids_a, ids_b) if rebind_fails else (ids_b, ids_a)
+        live = bound_ids(runtime.config.capabilities.hook_bindings)
+        assert kept <= live and not gone & live
+        assert bound_ids(resumed._session._hook_bindings()) == kept
+        await second.shutdown()
+
+    stored = UnifiedSessionStore(tmp_path, session_id).load()
+    assert bound_ids(stored.runtime_state.session_metadata.hook_bindings) == kept
+    if not rebind_fails:
+        core = stored.runtime_state.core_capabilities
+        assert core is not None
+        assert kept <= bound_ids(core.hook_bindings)
+        assert not gone & bound_ids(core.hook_bindings)
+    warnings = [r for r in caplog.records if "Kept the session's earlier" in r.message]
+    assert len(warnings) == (1 if rebind_fails else 0)
+
+
+@pytest.mark.asyncio
 async def test_pin_releases_pending_worktree_hold_when_context_rebuild_fails(
     tmp_path: Path,
 ) -> None:

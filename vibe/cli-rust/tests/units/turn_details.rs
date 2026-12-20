@@ -375,6 +375,19 @@ fn a_bang_command_splits_the_steps_and_one_after_the_answer_keeps_them() {
 }
 
 #[test]
+fn an_advisor_consultation_stands_apart_from_the_steps_around_it() {
+    let mut history = worked("u1");
+    history.insert(
+        2,
+        json!({"id": "c1", "type": "effect", "generationStatus": "completed",
+        "detail": {"kind": "tool", "toolName": "vibe.consult_advisor"}}),
+    );
+    let groups = transcript(history).turn_details(0, false);
+    let spans: Vec<_> = groups.iter().map(span).collect();
+    assert_eq!(spans, [(1, 1, 1, 0), (3, 4, 0, 2)]);
+}
+
+#[test]
 fn a_server_step_after_the_answer_means_no_group() {
     let mut history = worked("u1");
     history.push(reasoning("r9", "more").completed().json());

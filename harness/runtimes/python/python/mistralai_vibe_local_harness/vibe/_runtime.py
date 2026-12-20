@@ -49,6 +49,7 @@ from mistralai_vibe_local_harness.protocol import (
     RustFilesystemFailedEvent,
     RustHarnessCapabilitySet,
     RustHarnessConfig,
+    RustHarnessHookBinding,
     RustHarnessInput,
     RustHarnessNotification,
     RustHarnessSettings,
@@ -3210,8 +3211,11 @@ class DurableSessionRuntime:  # noqa: PLR0904 - implements the Runtime port surf
                 self._store.fail_command, orphan.client_command_id, orphan.reason
             )
             add_recovery_failure(failure_code="StrandedReservation", phase="replay")
-            logger.warning(
-                "Unified session abandoned a reservation nothing will re-send",
+            # Expected recovery after a host restart; the file log drops `extra`.
+            logger.info(
+                "Unified session %s abandoned reservation %s nothing will re-send",
+                self._store.session_id,
+                orphan.client_command_id,
                 extra={
                     "harness_backend": "unified",
                     "session_id": self._store.session_id,
@@ -3365,6 +3369,27 @@ class DurableSessionRuntime:  # noqa: PLR0904 - implements the Runtime port surf
                 subagents.bindings,
                 subagents.policy_ceiling,
                 rejected_agent_types=subagents.rejected_agent_types,
+            )
+
+    async def rebind_hooks(
+        self,
+        *,
+        config: RustHarnessConfig,
+        hook_bindings: Sequence[RustHarnessHookBinding],
+    ) -> None:
+        """Replace an idle session's hook bindings: Core and metadata in one generation.
+
+        The re-pin's swap with the plugin lock kept: the generation folds the
+        journal into a checkpoint of the live Core, so a later replay runs
+        under the bindings recorded beside it. ``hook_bindings`` are the
+        session's own, persisted for the next resume; ``config`` carries them
+        in its capabilities.
+        """
+        async with self._lock:
+            self._guard_open()
+            self._reject_running_core()
+            await asyncio.to_thread(
+                self._rewrite_plugins_sync, None, config, list(hook_bindings)
             )
 
     async def interrupt(
@@ -5223,7 +5248,12 @@ class DurableSessionRuntime:  # noqa: PLR0904 - implements the Runtime port surf
             return
         self._logged_terminal_processes.add(process.process_id)
         if process.status == "orphaned":
-            process_logger.warning("background_process.orphaned")
+            # Expected after a host restart; the file log drops `extra`, so the IDs go in the text.
+            process_logger.info(
+                "background_process.orphaned session=%s process=%s",
+                self._store.session_id,
+                process.process_id,
+            )
         else:
             process_logger.info("background_process.terminal")
 
@@ -6548,10 +6578,19 @@ class DurableSessionRuntime:  # noqa: PLR0904 - implements the Runtime port surf
         return stored
 
     def _rewrite_plugins_sync(
-        self, plugin_lock: PluginLockV1, config: RustHarnessConfig
+        self,
+        plugin_lock: PluginLockV1 | None,
+        config: RustHarnessConfig,
+        hook_bindings: list[RustHarnessHookBinding] | None = None,
     ) -> None:
+        """``plugin_lock`` None keeps the lock; ``hook_bindings`` replace the metadata's."""
         config = config.model_copy(update={"task_id": self._config.task_id})
         stored = self._load_quiescent()
+        if plugin_lock is None:
+            plugin_lock = stored.runtime_state.plugin_lock
+        metadata = stored.runtime_state.session_metadata
+        if hook_bindings is not None:
+            metadata = metadata.model_copy(update={"hook_bindings": hook_bindings})
         sequence = stored.runtime_state.snapshot_sequence
         checkpoint, core_last_input_id = self._capture_core_generation()
         # Building the replacement is the step that rejects a configuration the
@@ -6575,6 +6614,7 @@ class DurableSessionRuntime:  # noqa: PLR0904 - implements the Runtime port surf
                 checkpoint=checkpoint,
                 runtime_state=stored.runtime_state.model_copy(
                     update={
+                        "session_metadata": metadata,
                         "snapshot_sequence": sequence,
                         "plugin_lock": plugin_lock,
                         "core_last_input_id": core_last_input_id,
@@ -6603,7 +6643,9 @@ class DurableSessionRuntime:  # noqa: PLR0904 - implements the Runtime port surf
         self._replayed_core_inputs = ()
         self._model_input_resync_required = False
         logger.info(
-            "Unified session plugins re-pinned",
+            "Unified session plugins re-pinned"
+            if hook_bindings is None
+            else "Unified session hooks rebound",
             extra={
                 "harness_backend": "unified",
                 "session_id": self._store.session_id,

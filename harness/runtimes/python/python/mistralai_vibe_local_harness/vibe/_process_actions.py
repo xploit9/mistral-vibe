@@ -351,20 +351,13 @@ def _validate_output(
         )
         if value < minimum
     ]
-    if wait_ms > _MAX_OUTPUT_WAIT_MS:
-        issues.append(
-            ProcessArgumentIssue(
-                "waitMs",
-                "value_too_large",
-                f"waitMs must be at most {_MAX_OUTPUT_WAIT_MS}",
-            )
-        )
     _raise_argument_issues("process.output", issues)
     return ValidatedProcessOutput(
         process_id=process_identifier,
         from_end=arguments.get("from", "start") == "end",
         cursor=cursor,
-        wait_ms=wait_ms,
+        # A longer wait is cut, not refused: models ask for minutes while a build runs.
+        wait_ms=min(wait_ms, _MAX_OUTPUT_WAIT_MS),
         max_bytes=min(max_bytes, 64_000),
     )
 

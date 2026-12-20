@@ -12,11 +12,7 @@ import respx
 from tests.app_server.backend_contract.conftest import connect_backend_contract_host
 from vibe.app_server import _advisor
 from vibe.app_server._process_services import ProcessServices
-from vibe.app_server.models import (
-    CompletedEffectState,
-    FailedEffectState,
-    PublicEffectEntry,
-)
+from vibe.app_server.models import CompletedEffectState, PublicEffectEntry
 from vibe.app_server.protocol import (
     ClientCapabilities,
     ConfigWriteOpWire,
@@ -35,7 +31,7 @@ _EVIDENCE = (
 )
 _ADVICE = "Assert the exact value after releasing the writer."
 _BRIEF = {"question": _QUESTION, "evidence": _EVIDENCE}
-_REMINDER = "This failed again with the same input"
+_REMINDER = "This failed again the same way"
 
 
 @pytest.fixture
@@ -96,7 +92,7 @@ async def test_configured_advisor_waits_for_the_main_model_to_request_it(
     assert len(calls) == 2 and _MODEL not in calls
 
 
-@pytest.mark.parametrize("first_response", ["rate_limit", "output_limit"])
+@pytest.mark.parametrize("first_response", ["rate_limit", "output_limit", "tool_call"])
 async def test_consult_after_work_and_receive_advice_in_the_same_turn(
     first_response: str,
     backend_contract_session: AppServerSession,
@@ -107,6 +103,8 @@ async def test_consult_after_work_and_receive_advice_in_the_same_turn(
     reply = backend_contract_mistral_response
     trace: list[str] = []
     advisor_caps: list[int] = []
+    efforts: list[str | None] = []
+    nudged: list[bool] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
         payload = json.loads(request.content)
@@ -117,8 +115,12 @@ async def test_consult_after_work_and_receive_advice_in_the_same_turn(
             # Billed to the Vibe plan, like the main model, not the key's API budget.
             assert payload["metadata"]["call_source"] == "vibe_code"
             assert payload["metadata"]["session_id"] == session.session_id
-            assert _QUESTION in text and _EVIDENCE in text and _TASK not in text
+            # It reads the conversation: the task and this turn's earlier tool call.
+            assert _QUESTION in text and _EVIDENCE in text and _TASK in text
+            assert '[tool vibe.todo] {\\"action\\": \\"read\\"' in text, text
             advisor_caps.append(payload["max_tokens"])
+            efforts.append(payload.get("reasoning_effort"))
+            nudged.append("You have no tools and cannot check" in text)
             if len(advisor_caps) == 1:
                 trace.append("first attempt failed")
                 if first_response == "rate_limit":
@@ -127,18 +129,22 @@ async def test_consult_after_work_and_receive_advice_in_the_same_turn(
                         headers={"Retry-After": "1"},
                         json={"message": "Temporary limit"},
                     )
+                if first_response == "tool_call":
+                    # A "Let me check" preamble before a tool it does not have.
+                    return _call(
+                        lambda _text, **kw: reply("Let me check the file.", **kw),
+                        "read_file",
+                        "peek",
+                        {"path": "cache.py"},
+                    )
                 return reply("", finish_reason="length")
             trace.append("consultation")
             return reply(_ADVICE)
         delivered = {m.get("tool_call_id") for m in messages if m["role"] == "tool"}
-        if "repeat" in delivered:
-            trace.append("repeat refused")
-            assert "already consulted" in text
-            return reply("Done.")
         if "review" in delivered:
             trace.append("advice delivered")
             assert _ADVICE in text and _MODEL in text
-            return _call(reply, _TOOL, "repeat", _BRIEF)
+            return reply("Done.")
         if "inspect" in delivered:
             trace.append("evidence gathered")
             assert any(t["function"]["name"] == _TOOL for t in payload["tools"])
@@ -154,16 +160,28 @@ async def test_consult_after_work_and_receive_advice_in_the_same_turn(
         "first attempt failed",
         "consultation",
         "advice delivered",
-        "repeat refused",
     ]
-    assert len(advisor_caps) == 2
-    assert (advisor_caps[1] > advisor_caps[0]) == (first_response == "output_limit")
-    inspect, review, repeat = [
+    assert advisor_caps == [8192, 8192]
+    # A review reasons at medium; reasoning that fills the budget retries at the
+    # least, and a reach for a tool is re-asked for plain text.
+    assert (
+        efforts
+        == {
+            "rate_limit": ["medium", "medium"],
+            "output_limit": ["medium", "low"],
+            "tool_call": ["medium", "medium"],
+        }[first_response]
+    )
+    assert nudged == [False, first_response == "tool_call"]
+    inspect, review = [
         entry for entry in session.history if isinstance(entry, PublicEffectEntry)
     ]
-    assert inspect.turn_id == review.turn_id == repeat.turn_id
+    assert inspect.turn_id == review.turn_id
     assert isinstance(review.state, CompletedEffectState)
-    assert isinstance(repeat.state, FailedEffectState)
+    # Clients show the consultation as such, with the advice as its body.
+    assert review.detail.display.status_text == "Seeking wisdom"
+    assert review.state.display.text == f"Sought wisdom from {_MODEL}"
+    assert review.state.output_text == _ADVICE
 
 
 @pytest.mark.parametrize(
@@ -237,6 +255,7 @@ def _fail_twice(
     tool: str,
     arguments: dict[str, str],
     reminded: list[bool],
+    second_results: list[str] | None = None,
 ) -> Callable[[httpx.Request], httpx.Response]:
     """A model that repeats one failing call per turn, noting where the reminder shows."""
 
@@ -246,6 +265,8 @@ def _fail_twice(
         results = [m for m in messages[turn + 1 :] if m["role"] == "tool"]
         reminded.append(any(_REMINDER in json.dumps(m) for m in results))
         if len(results) == 2:
+            if second_results is not None:
+                second_results.append(json.dumps(results[-1]))
             return reply("Stopped retrying.")
         return _call(reply, tool, f"{tool}-{len(reminded)}", arguments)
 
@@ -267,9 +288,10 @@ async def test_a_repeated_failure_reminds_the_main_model_to_consult(
 ) -> None:
     session = backend_contract_session
     reminded: list[bool] = []
+    second_results: list[str] = []
     backend_contract_mistral_api.mock(
         side_effect=_fail_twice(
-            backend_contract_mistral_response, tool, arguments, reminded
+            backend_contract_mistral_response, tool, arguments, reminded, second_results
         )
     )
     await _configure(session, "" if setup == "off" else _MODEL, deny=setup == "denied")
@@ -283,6 +305,10 @@ async def test_a_repeated_failure_reminds_the_main_model_to_consult(
 
     # Each turn: only the request after its second identical failure carries the reminder.
     assert reminded == [False, False, setup == "on"] * 2
+    # Bash keeps its output in structured_content: the reminder must not hide it.
+    if tool == "bash":
+        assert len(second_results) == 2
+        assert all("returncode" in result for result in second_results)
 
 
 async def test_a_resumed_session_still_gets_the_reminder(
