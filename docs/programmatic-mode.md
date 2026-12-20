@@ -106,7 +106,8 @@ vibe --run-status jobs/build-42
 ```
 
 The first invocation publishes `run-claim.json`, including its PID and process
-start time, before it connects to the app server. A retry targeting that
+start time, before it connects to the app server. When the process start time
+cannot be read, the claim records no process identity. A retry targeting that
 directory exits before calling the model.
 The claim remains after the worker exits. A new job uses a separate directory.
 Keep the directory available and use the same CLI version across launchers
@@ -117,8 +118,8 @@ sharing it.
 export has yet to appear. `abandoned` means the recorded process exited, its PID
 now belongs to a process with a different start time, or its PID belongs to a
 process this user cannot open, and no final export was written. A claim from an
-older CLI without process identity remains
-`unsettled`.
+older CLI without process identity, or one whose process start time could not be
+read, remains `unsettled` until its export appears.
 `settled` adds the originating `session_id`, `outcome` and `exit_code`.
 Malformed or mismatched files make the status command fail. Its own exit code
 reports whether reading status succeeded.

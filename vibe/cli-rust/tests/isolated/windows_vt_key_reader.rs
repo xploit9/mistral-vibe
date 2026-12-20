@@ -4,6 +4,7 @@
 use std::fs::{File, OpenOptions};
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
+use std::time::Duration;
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent};
 
@@ -117,6 +118,14 @@ fn helper_vt_records_in_new_console() {
     write_ascii(&input, b"\x1b[200~ab\x1b[201~");
     assert_eq!(
         event::read().expect("read paste"),
+        Event::Paste("ab".into())
+    );
+
+    write_units(&input, &[u16::from(b'\x1b')]);
+    assert!(!event::poll(Duration::from_millis(1)).unwrap());
+    write_ascii(&input, b"[200~ab\x1b[201~");
+    assert_eq!(
+        event::read().expect("read split paste"),
         Event::Paste("ab".into())
     );
 
