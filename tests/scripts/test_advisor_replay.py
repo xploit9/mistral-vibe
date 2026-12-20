@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -32,6 +33,51 @@ def _write_session(root: Path, items: list[dict[str, object]]) -> None:
         json.dumps({"checkpoint": {"chunks": ["c1"]}}), encoding="utf-8"
     )
     (chunks / "c1.json").write_text(json.dumps(items), encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_run_caps_advisor_history_at_the_latest_500_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from vibe.app_server import _advisor
+    from vibe.app_server._advisor import AdvisorHistory
+
+    out = tmp_path / "out"
+    out.mkdir()
+    case = {
+        "session": "session-a",
+        "call_id": "consult-1",
+        "question": "Which test?",
+        "evidence": "",
+        "original_outcome": "success",
+        "entries": [{"kind": "user", "text": f"entry {i}"} for i in range(501)],
+    }
+    (out / "cases.json").write_text(json.dumps([case]), encoding="utf-8")
+    captured: list[AdvisorHistory] = []
+
+    async def consult_mid_turn(
+        _args: object, *, history: Any, **_: object
+    ) -> _advisor.AdvisorConsultResult:
+        loaded: AdvisorHistory = await history()
+        captured.append(loaded)
+        return _advisor.AdvisorConsultResult(model="model", advice="ok")
+
+    async def owner_config() -> SimpleNamespace:
+        return SimpleNamespace(advisor_model="")
+
+    monkeypatch.setattr(advisor_replay, "_owner_config", owner_config)
+    monkeypatch.setattr(_advisor, "consult_mid_turn", consult_mid_turn)
+    monkeypatch.setattr(_advisor, "complete_once", None)
+
+    await advisor_replay.run(out, "capped", False, None, 1)
+
+    [history] = captured
+    assert len(history.entries) == 500
+    assert history.has_older_entries is True
+    assert history.entries[0].id == "1"
+    assert history.entries[-1].id == "500"
 
 
 def test_build_clips_stored_conversation_text(

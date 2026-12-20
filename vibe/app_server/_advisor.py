@@ -410,6 +410,19 @@ def _runs_orca_brief(text: str) -> bool:
     return isinstance(command, str) and "orchestration brief" in command
 
 
+def _opening_entries(
+    texts: Sequence[tuple[str, str]], budget: int
+) -> tuple[dict[int, str], int]:
+    kept: dict[int, str] = {}
+    used = 0
+    for i, (part, _) in enumerate(texts):
+        if kept and used + len(part) > budget:
+            break
+        kept[i] = part
+        used += len(part)
+    return kept, used
+
+
 def render_transcript(
     history: Sequence[PublicHistoryEntry],
     budget: int = _TRANSCRIPT_CHARS,
@@ -433,17 +446,15 @@ def render_transcript(
     users = [
         i for i, (opening, _) in enumerate(texts) if opening.startswith("[user]\n")
     ]
-    pinned = {users[-1]: texts[users[-1]][1]} if users else {}
+    pinned: dict[int, str] = {}
+    if users:
+        pinned[users[-1]] = texts[users[-1]][1]
     if briefs:
         pinned[briefs[-1]] = texts[briefs[-1]][0]
-    opening_budget = budget // 4
     kept: dict[int, str] = {}
     used = 0
-    for i, (part, _) in enumerate(texts):
-        if kept and used + len(part) > opening_budget:
-            break
-        kept[i] = part
-        used += len(part)
+    if not has_older_entries:
+        kept, used = _opening_entries(texts, budget // 4)
     for i, part in pinned.items():
         if i in kept:
             continue
@@ -472,8 +483,7 @@ async def consult_mid_turn(
     args: AdvisorConsultArgs,
     *,
     session_id: str,
-    history: Callable[[], Awaitable[AdvisorHistory | Sequence[PublicHistoryEntry]]]
-    | None,
+    history: Callable[[], Awaitable[AdvisorHistory]] | None,
     config: VibeConfigSchema,
     credentials_for: Callable[[str], ProviderCredentialProvider] | None,
     budget: SharedCompletionBudget | None,
@@ -495,12 +505,8 @@ async def consult_mid_turn(
         if history is not None:
             try:
                 loaded = await history()
-                transcript = (
-                    render_transcript(
-                        loaded.entries, has_older_entries=loaded.has_older_entries
-                    )
-                    if isinstance(loaded, AdvisorHistory)
-                    else render_transcript(loaded)
+                transcript = render_transcript(
+                    loaded.entries, has_older_entries=loaded.has_older_entries
                 )
             except Exception as exc:
                 logger.warning(

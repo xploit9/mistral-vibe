@@ -248,14 +248,15 @@ so far is enough.
 The advisor reads the session's conversation: the
 user's messages, the main model's replies, and its tool calls with their
 results, including the current turn's. It reads up to the latest 500 history
-entries. A long history keeps the oldest entries up to about one quarter of
-the transcript budget, pins the latest user message and the latest
-`orca orchestration brief` tool call and result, and fills the rest with the
-newest entries, about 120,000 characters in all. The opening entries are
-shortened to 8,000 characters and the newest entries to 4,000. When older
-history exists beyond the latest 500 entries, the transcript marks the omitted
-history before its first retained entry. The main model can add the question it
-needs decided. The
+entries. When the session fits within that window, it keeps the oldest entries
+up to about one quarter of the transcript budget. It pins the latest user
+message and the latest `orca orchestration brief` tool call and result, then
+fills the rest with the newest entries, about 120,000 characters in all. The
+opening entries and the pinned brief are shortened to 8,000 characters, and the
+newest entries to 4,000. When older history exists beyond the latest 500
+entries, the transcript skips the opening entries and marks the omitted history
+before its first retained entry. The main model can add the question it needs
+decided. The
 advisor has no tools, and its answer returns as a tool result in the same
 turn. Clients show the call as "Seeking wisdom" while it runs, then "Sought
 wisdom from" the advisor model, with the advice as its body. The terminal
