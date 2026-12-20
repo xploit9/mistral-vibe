@@ -17578,9 +17578,8 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             if update_session_override
             else params.ops
         )
-        writes_advisor = any(op.path == ADVISOR_MODEL_PATH for op in ops)
         previous_advisor = self._runtime.config.advisor_model
-        previous_consultable = self._can_consult_advisor()
+        previous_on = bool(previous_advisor) and self._can_consult_advisor()
         was_ephemeral = self._session.ephemeral
         operations = config_write_ops_to_patches(
             orchestrator.config,
@@ -17651,18 +17650,9 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
                     )
                 )
         await apply_derivation()
-        advisor = self._runtime.config.advisor_model
-        consultable = self._can_consult_advisor()
-        if writes_advisor and advisor != previous_advisor:
-            await self._rebind_unpromoted_agent_types(was_ephemeral=was_ephemeral)
-        if (writes_advisor and advisor != previous_advisor) or (
-            consultable != previous_consultable
-        ):
-            await self._tell_context_change(
-                ADVISOR_GUIDANCE.strip()
-                if advisor and consultable
-                else "The advisor is off. Continue without consulting it."
-            )
+        await self._follow_advisor_change(
+            previous_advisor, previous_on, was_ephemeral=was_ephemeral
+        )
         self._telemetry.send_config_updated(
             fields=sorted({_config_write_field(op.path) for op in params.ops}),
             target_layers=sorted({op.target_layer or "default" for op in params.ops}),
@@ -17704,6 +17694,8 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
     async def _reload_config(self) -> SessionBackendResult[ConfigMutationResponse]:
         # The first turn promotes during the awaits below and clears ephemeral.
         was_ephemeral = self._session.ephemeral
+        previous_advisor = self._runtime.config.advisor_model
+        previous_on = bool(previous_advisor) and self._can_consult_advisor()
         context = self._context
         # The files first: the org config is checked against them, and a local
         # fix is what lets a policy refused before load now.
@@ -17738,7 +17730,12 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
         # under it would move MCP servers and connectors mid-turn.
         self._require_idle()
         await self._converge(strict=True)
-        await self._rebind_unpromoted_agent_types(was_ephemeral=was_ephemeral)
+        await self._follow_advisor_change(
+            previous_advisor,
+            previous_on,
+            was_ephemeral=was_ephemeral,
+            rebind_unpromoted=True,
+        )
         if failed is not None:
             raise failed
         return SessionBackendResult(
@@ -17807,6 +17804,28 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
                     self.session_id,
                     exc_info=True,
                 )
+
+    async def _follow_advisor_change(
+        self,
+        previous_advisor: str,
+        previous_on: bool,
+        *,
+        was_ephemeral: bool,
+        rebind_unpromoted: bool = False,
+    ) -> None:
+        advisor = self._runtime.config.advisor_model
+        on = bool(advisor) and self._can_consult_advisor()
+        changed = on != previous_on or (on and advisor != previous_advisor)
+        if not (changed or rebind_unpromoted):
+            return
+        await self._rebind_unpromoted_agent_types(was_ephemeral=was_ephemeral)
+        if not changed:
+            return
+        await self._tell_context_change(
+            ADVISOR_GUIDANCE.strip()
+            if on
+            else "The advisor is off. Continue without consulting it."
+        )
 
     def _org_config_follower(self) -> RemoteFollower[str] | None:
         """The follower of the org config this session runs under now: the one
