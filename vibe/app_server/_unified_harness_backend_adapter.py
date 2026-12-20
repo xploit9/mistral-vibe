@@ -5176,6 +5176,15 @@ class UnifiedHarnessBackendHostAdapter:  # noqa: PLR0904 - implements app-server
                 )
         await self._restore_host_after_failed_relocation(prepared.backend)
 
+    async def _advisor_history(self, session_id: str) -> list[PublicHistoryEntry]:
+        """The conversation the advisor reads: the Session's projected history, this
+        turn included. The tool is root-only; a closed Session sends its question only.
+        """
+        adapter = self._adapters.get(session_id)
+        if adapter is None or adapter._closed:
+            return []
+        return await adapter._read_history_entries()
+
     def _app_server_tools(self, context: UnifiedSessionContext) -> AppServerTools:
         """The tools the app server runs for a Session of ``context``."""
         vibe = context.vibe_tools.runner_factory(
@@ -5183,6 +5192,7 @@ class UnifiedHarnessBackendHostAdapter:  # noqa: PLR0904 - implements app-server
             consult_advisor=lambda session_id, args: consult_mid_turn(
                 args,
                 session_id=session_id,
+                history=partial(self._advisor_history, session_id),
                 config=context.config_orchestrator.config,
                 credentials_for=context.provider_credentials,
                 budget=context.completion_budget.budget,

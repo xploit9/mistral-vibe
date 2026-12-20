@@ -45,8 +45,8 @@ from vibe.utils import VIBE_WARNING_TAG
 ADVISOR_NUDGE_BINDING_ID = "builtin:advisor_nudge"
 ADVISOR_NUDGE = (
     f"<{VIBE_WARNING_TAG}>\nThis failed again with the same input. Before another "
-    f"attempt, call `{ADVISOR_TOOL_NAME}` with the question you are stuck on and the "
-    f"evidence so far, then continue with your own verification.\n</{VIBE_WARNING_TAG}>"
+    f"attempt, call `{ADVISOR_TOOL_NAME}` with the question you are stuck on; it reads "
+    f"this conversation. Then continue with your own verification.\n</{VIBE_WARNING_TAG}>"
 )
 
 # The number ending a line, as `echo "exit=$?"` prints it.

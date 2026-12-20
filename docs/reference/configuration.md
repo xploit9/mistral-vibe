@@ -215,18 +215,29 @@ new sessions. Use `/advisor` to pick a saved or session-only choice, or
 `/advisor off` to disable it. The active model still runs the session.
 
 The main model starts work immediately. During a turn, it can call
-`consult_advisor` if evidence conflicts, a failure keeps recurring, or a
-consequential decision remains uncertain. It sends a focused question and a
-short summary of the evidence. The advisor has no tools, and its answer
-returns as a tool result in the same turn. If a tool call fails again with
+`consult_advisor` at the hard moments: after orienting itself and before
+committing to an approach, when it is stuck, and before it declares a
+multi-step task done. The advisor reads the session's conversation: the
+user's messages, the main model's replies, and its tool calls with their
+results, including the current turn's. It reads up to the latest 500 history
+entries. A long history keeps the first and the latest user messages and the
+newest entries, about 120,000 characters in all, with each entry shortened to
+4,000. The main model adds the question it needs decided. The
+advisor has no tools, and its answer returns as a tool result in the same
+turn. Clients show the call as "Seeking wisdom" while it runs, then "Sought
+wisdom from" the advisor model, with the advice as its body. The terminal
+gives it a row of its own, outside tool groups and `Worked for` groups. The
+conversation goes to the advisor model's provider, which may differ
+from the main model's. If a tool call fails again with
 the same input in a turn, such as a command that exits non-zero twice or
 ends by printing a non-zero `$?`, Vibe appends one reminder to call
 `consult_advisor` to that result. It adds at most one reminder per turn, and
 none after the advisor was consulted, in subagents, or when tool filters or a
 `never` permission keep the model from calling it.
 
-Vibe permits one such call per turn. Brief provider retries and recovery from
-an empty reply at the output limit share a 60-second deadline. A failure
+Vibe permits three such calls per turn. The advisor uses its model's own
+thinking level. Brief provider retries and recovery from an empty reply at the
+output limit share a 150-second deadline. A failure
 reports a reason and lets the main model continue, and the app server log
 records why the advisor could not run. Tool filters and
 `[tools.consult_advisor]` permissions apply to this call.

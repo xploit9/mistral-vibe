@@ -1,20 +1,33 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 
+from vibe.app_server import _advisor
 from vibe.app_server._advisor import (
     AdvisorConsultArgs,
     AdvisorUnavailableError,
     advisor_model_alias,
     advisor_profile,
     consult_mid_turn,
+    render_transcript,
     validate_advisor_selection,
 )
 from vibe.app_server._projection import project_config_view
+from vibe.app_server.models import (
+    CompletedEffectState,
+    GenericEffectDetail,
+    PublicEffectEntry,
+    PublicEntryGenerationStatus,
+    PublicHistoryEntry,
+    PublicMessageEntry,
+    RunningEffectState,
+    TextContentBlock,
+)
 from vibe.core.config import VibeConfigSchema
+from vibe.utils.tool_presentation import EffectCallDisplay, EffectResultDisplay
 
 _LARGE_4 = "mistral-large-4-0"
 _MAIN = "mistral-medium-3.5"
@@ -66,6 +79,7 @@ async def test_an_unavailable_consultation_logs_why(
         await consult_mid_turn(
             args,
             session_id="s",
+            history=None,
             config=VibeConfigSchema(active_model=_MAIN, advisor_model="unknown"),
             credentials_for=lambda _: pytest.fail("no credentials needed"),
             budget=None,
@@ -74,6 +88,7 @@ async def test_an_unavailable_consultation_logs_why(
         await consult_mid_turn(
             args,
             session_id="s",
+            history=None,
             config=VibeConfigSchema(active_model=_MAIN, advisor_model=_LARGE_4),
             credentials_for=None,
             budget=None,
@@ -82,3 +97,102 @@ async def test_an_unavailable_consultation_logs_why(
     messages = [record.getMessage() for record in caplog.records]
     assert "Advisor 'unknown' is off or not runnable in this session" in messages
     assert f"Advisor {_LARGE_4} has no provider credentials in this session" in messages
+
+
+def _message(role: Literal["user", "assistant"], text: str) -> PublicMessageEntry:
+    return PublicMessageEntry(
+        id=text[:20], session_id="s", created_at=0, updated_at=0,
+        generation_status=PublicEntryGenerationStatus.COMPLETED, role=role, content=[TextContentBlock(text=text)],
+    )  # fmt: skip
+
+
+def _effect(output: str, *, running: bool = False) -> PublicEffectEntry:
+    return PublicEffectEntry(
+        id=output[:20], session_id="s", created_at=0, updated_at=0,
+        generation_status=PublicEntryGenerationStatus.COMPLETED, title="bash",
+        detail=GenericEffectDetail(
+            tool_name="bash", display=EffectCallDisplay(summary="bash", status_text=""),
+            input={"command": "pytest"},
+        ),
+        state=RunningEffectState()
+        if running
+        else CompletedEffectState(
+            output_text=output, display=EffectResultDisplay(success=True, message="")
+        ),
+    )  # fmt: skip
+
+
+def test_the_transcript_keeps_both_requests_and_the_newest_entries_within_budget() -> (
+    None
+):
+    history: list[PublicHistoryEntry] = [
+        _message("user", "TASK: fix the cache"),
+        *(_effect(f"old {i} ") for i in range(5)),
+        _message("user", "NOW: also fix the reader"),
+        *(_effect(f"run {i} " + "x" * 10_000) for i in range(50)),
+        _effect("still running", running=True),
+        _message("assistant", "LAST: the write is stale"),
+    ]
+
+    transcript = render_transcript(history, budget=20_000)
+
+    # The current turn alone overflows; its request still survives with the first one.
+    parts = transcript.split("\n\n")
+    assert parts[:4] == [
+        "[user]\nTASK: fix the cache",
+        "[... 5 entries omitted ...]",
+        "[user]\nNOW: also fix the reader",
+        parts[3],
+    ]
+    assert parts[3].startswith("[... ") and parts[3].endswith(" entries omitted ...]")
+    assert transcript.endswith("[assistant]\nLAST: the write is stale")
+    assert '[tool bash] {"command": "pytest"}' in transcript
+    assert "characters cut" in transcript
+    assert "run 49 " in transcript and "run 0 " not in transcript
+    assert "still running" not in transcript
+    assert len(transcript) < 20_000 + 300
+    assert render_transcript([]) == ""
+
+
+@pytest.mark.asyncio
+async def test_a_consultation_sends_the_conversation_or_falls_back_to_the_question(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    briefs: list[str] = []
+
+    async def advise(_config: object, _model: object, brief: str, **_: object) -> str:
+        briefs.append(brief)
+        return "advice"
+
+    async def conversation() -> list[PublicHistoryEntry]:
+        return [_message("user", "TASK: fix the cache")]
+
+    async def unreadable() -> list[PublicHistoryEntry]:
+        raise RuntimeError("closed")
+
+    monkeypatch.setattr(_advisor, "request_advice", advise)
+    caplog.set_level(logging.WARNING, logger="vibe")
+    config = VibeConfigSchema(active_model=_MAIN, advisor_model=_LARGE_4)
+    for history, question in [
+        (conversation, "Which test?"),
+        (unreadable, "Which test?"),
+        (None, ""),
+    ]:
+        result = await consult_mid_turn(
+            AdvisorConsultArgs(question=question),
+            session_id="s",
+            history=history,
+            config=config,
+            credentials_for=lambda _: pytest.fail("no credentials needed"),
+            budget=None,
+        )
+        assert result.advice == "advice"
+
+    with_history, unread, bare = briefs
+    assert with_history.startswith("Conversation so far\n[user]\nTASK: fix the cache")
+    assert with_history.endswith("Question\nWhich test?")
+    assert unread == "Question\nWhich test?"
+    assert bare.startswith("Question\nNone given.")
+    assert "Advisor could not read the session history (RuntimeError)" in [
+        record.getMessage() for record in caplog.records
+    ]
