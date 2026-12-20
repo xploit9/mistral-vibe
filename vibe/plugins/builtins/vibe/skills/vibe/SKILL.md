@@ -1367,16 +1367,19 @@ The advisor reads this conversation, including your tool calls and results,
 so send only the question you need decided, or omit it. Give the advice serious weight;
 if your evidence contradicts it, say so in one more consultation. You can
 consult up to three times per turn. The tool-free advice returns in the same
-turn and uses the shared session budget. When a tool call fails
-again with the same input and the same output, Vibe appends one reminder after
-that result's output asking you to consult before another attempt; this happens once per turn at most, and only
-while you can call `consult_advisor`. An empty `advisor_model` disables it.
+turn and uses the shared session budget. When a tool call fails with the same
+input and the same output a third time in a turn, timings, timestamps and long
+IDs aside, Vibe appends one reminder after that result's output asking you to
+consult before another attempt; this happens once per turn at most, and only
+while you can call `consult_advisor` (the tool is offered and not denied). An
+empty `advisor_model` disables it.
 Before you finish a turn that used tools, Vibe gives you one hidden prompt to
 decide whether the work needs advice. You still choose whether to call
 `consult_advisor`; a turn without tool work skips this check. No timer or
 fixed turn count triggers it.
 
-The main agent can also start a named `vibe-advisor` for a longer consultation.
+While `consult_advisor` is available, the main agent can also start a named
+`vibe-advisor` for a longer consultation.
 The named advisor shares the session's subagent limits and usage budget.
 The parent looks for a completed reply from the named advisor, since the
 standalone `wait` tool can wake for other session input. A finished advisor

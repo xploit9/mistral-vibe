@@ -630,6 +630,19 @@ def _configured_permission(entry: object) -> ToolPermission | None:
     return None
 
 
+def advisor_tool_available(config: VibeConfigSchema) -> bool:
+    """Whether ``consult_advisor`` is offered to the model and not denied."""
+    return (
+        _passes_tool_filters(
+            ADVISOR_TOOL_NAME,
+            enabled=config.enabled_tools,
+            disabled=config.disabled_tools,
+        )
+        and _configured_permission(config.tools.get(ADVISOR_TOOL_NAME))
+        is not ToolPermission.NEVER
+    )
+
+
 def has_explicit_web_search_permission(config: VibeConfigSchema) -> bool:
     """Whether ``[tools.web_search]`` explicitly sets a ``permission``."""
     return _configured_permission(config.tools.get(WEB_SEARCH_TOOL_NAME)) is not None

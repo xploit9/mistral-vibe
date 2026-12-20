@@ -17,6 +17,7 @@ from mistralai_vibe_local_harness.protocol import (
     RustCompletionHookInput,
     RustCompletionHookRetry,
     RustHarnessHookBinding,
+    RustHookPoint,
     RustHookToolCall,
     RustJsonToolArguments,
     RustModelToolCallPart,
@@ -42,10 +43,9 @@ from vibe.app_server._advisor_nudge import (
     ADVISOR_REVIEW,
     ADVISOR_REVIEW_BINDING_ID,
     AdvisorSessions,
+    _bind_after_last,
     advisor_hook_pair,
     advisor_nudge_hook,
-    merge_advisor_nudge_hook,
-    merge_advisor_review_hook,
 )
 
 _SESSION = "session-1"
@@ -180,14 +180,15 @@ async def test_a_check_that_fails_again_gets_one_reminder_per_turn(
     }
     again = await nudge(_bash(rerun), _ran(1))
     third = await nudge(_bash(_FAILING), _ran(1))
+    fourth = await nudge(_bash(_FAILING), _ran(1))
     next_turn = await nudge(_bash(_FAILING), _ran(1), turn_id="turn-2")
 
-    assert ADVISOR_NUDGE not in first + passing
-    assert [json.loads(again[0]), again[1]] == [
+    assert ADVISOR_NUDGE not in first + passing + again
+    assert [json.loads(third[0]), third[1]] == [
         {"stdout": "", "stderr": "", "returncode": 1},
         ADVISOR_NUDGE,
     ]
-    assert ADVISOR_NUDGE not in third
+    assert ADVISOR_NUDGE not in fourth
     # A new turn starts counting again: one failure is no repeat yet.
     assert ADVISOR_NUDGE not in next_turn
 
@@ -213,7 +214,11 @@ async def test_a_repeated_tool_failure_or_timeout_counts(tmp_path: Path) -> None
     )
 
     assert ADVISOR_NUDGE not in await nudge(edit, failure)
+    assert ADVISOR_NUDGE not in await nudge(edit, failure)
     assert ADVISOR_NUDGE in await nudge(edit, failure)
+    assert ADVISOR_NUDGE not in await nudge(
+        _bash({"command": "sleep 9"}), timed_out, turn_id="t2"
+    )
     assert ADVISOR_NUDGE not in await nudge(
         _bash({"command": "sleep 9"}), timed_out, turn_id="t2"
     )
@@ -238,6 +243,7 @@ async def test_the_reminder_follows_the_output_the_model_would_have_read(
     shown = {}
     for turn, result in (("t1", timed_out), ("t2", failure)):
         nudge = _Nudge(tmp_path)
+        await nudge(_bash(_FAILING), result, turn_id=turn)
         await nudge(_bash(_FAILING), result, turn_id=turn)
         output, reminder = await nudge(_bash(_FAILING), result, turn_id=turn)
         assert reminder == ADVISOR_NUDGE
@@ -265,19 +271,50 @@ async def test_a_changed_output_is_progress_not_a_repeat(tmp_path: Path) -> None
     first = await nudge(_bash(_FAILING), _ran(1, "JSONDecodeError at line 2744"))
     second = await nudge(_bash(_FAILING), _ran(1, "no object found for ['en']"))
     third = await nudge(_bash(_FAILING), _ran(1, "no object found for ['en']"))
+    fourth = await nudge(_bash(_FAILING), _ran(1, "no object found for ['en']"))
 
-    assert ADVISOR_NUDGE not in first + second
-    assert third[-1] == ADVISOR_NUDGE
+    assert ADVISOR_NUDGE not in first + second + third
+    assert fourth[-1] == ADVISOR_NUDGE
 
 
 @pytest.mark.asyncio
 async def test_only_digits_changed_still_counts(tmp_path: Path) -> None:
     nudge = _Nudge(tmp_path)
 
-    await nudge(_bash(_FAILING), _ran(1, "1 failed in 0.12s at 10:31:23"))
-    again = await nudge(_bash(_FAILING), _ran(1, "1 failed in 0.31s at 10:36:17"))
+    first = await nudge(
+        _bash(_FAILING), _ran(1, "1 failed in 0.12s at 10:31:23 pid 482913")
+    )
+    second = await nudge(
+        _bash(_FAILING), _ran(1, "1 failed in 0.31s at 10:36:17 pid 482999")
+    )
+    third = await nudge(
+        _bash(_FAILING), _ran(1, "1 failed in 0.45s at 10:39:02 pid 483117")
+    )
 
-    assert again[-1] == ADVISOR_NUDGE
+    assert ADVISOR_NUDGE not in first + second
+    assert third[-1] == ADVISOR_NUDGE
+
+
+@pytest.mark.asyncio
+async def test_a_changed_failure_count_is_progress_not_a_repeat(tmp_path: Path) -> None:
+    nudge = _Nudge(tmp_path)
+
+    first = await nudge(_bash(_FAILING), _ran(1, "5 failed, 20 passed in 0.12s"))
+    second = await nudge(_bash(_FAILING), _ran(1, "1 failed, 24 passed in 0.31s"))
+
+    assert ADVISOR_NUDGE not in first + second
+
+
+@pytest.mark.asyncio
+async def test_an_identical_failure_reminds_on_the_third_time(tmp_path: Path) -> None:
+    nudge = _Nudge(tmp_path)
+
+    first = await nudge(_bash(_FAILING), _ran(1, "1 failed"))
+    second = await nudge(_bash(_FAILING), _ran(1, "1 failed"))
+    third = await nudge(_bash(_FAILING), _ran(1, "1 failed"))
+
+    assert ADVISOR_NUDGE not in first + second
+    assert third[-1] == ADVISOR_NUDGE
 
 
 @pytest.mark.asyncio
@@ -309,6 +346,7 @@ async def test_no_reminder_without_an_advisor_or_after_consulting(
     # Turned on mid-session: the hook reads the setting per call.
     off.advisor = True
     assert ADVISOR_NUDGE not in await off(_bash(_FAILING), _ran(2), turn_id="turn-9")
+    assert ADVISOR_NUDGE not in await off(_bash(_FAILING), _ran(2), turn_id="turn-9")
     assert ADVISOR_NUDGE in await off(_bash(_FAILING), _ran(2), turn_id="turn-9")
 
 
@@ -320,14 +358,15 @@ async def test_a_status_the_command_echoes_counts(tmp_path: Path) -> None:
 
     passed = await nudge(_bash(echoed), _printed("1 passed\nexit=0"))
     first = await nudge(_bash(echoed), _printed("1 failed\nexit=1"))
-    again = await nudge(_bash(echoed), _printed("1 failed\nexit=1"))
+    second = await nudge(_bash(echoed), _printed("1 failed\nexit=1"))
+    third = await nudge(_bash(echoed), _printed("1 failed\nexit=1"))
     # Without `$?` in the command, a trailing number is just output.
     numbers = [
-        await nudge(_bash(counted), _printed("12"), turn_id="turn-2") for _ in range(2)
+        await nudge(_bash(counted), _printed("12"), turn_id="turn-2") for _ in range(3)
     ]
 
-    assert ADVISOR_NUDGE not in passed + first
-    assert again[-1] == ADVISOR_NUDGE
+    assert ADVISOR_NUDGE not in passed + first + second
+    assert third[-1] == ADVISOR_NUDGE
     assert all(ADVISOR_NUDGE not in texts for texts in numbers)
 
 
@@ -337,28 +376,35 @@ async def test_a_closed_session_leaves_no_turn_state(tmp_path: Path) -> None:
     nudge.sessions["session-2"] = lambda: True
 
     await nudge(_bash(_FAILING), _ran(1))
+    await nudge(_bash(_FAILING), _ran(1))
     del nudge.sessions[_SESSION]
     await nudge(_bash({"command": "ls"}), _ran(0), session_id="session-2")
-    # Had its state survived, this would count as the repeat.
+    # Had its state survived, this would count as the third failure.
     nudge.sessions[_SESSION] = lambda: True
     reopened = await nudge(_bash(_FAILING), _ran(1))
 
     assert ADVISOR_NUDGE not in reopened
 
 
-def test_binding_takes_the_next_free_order() -> None:
+@pytest.mark.parametrize(
+    ("binding_id", "point"),
+    [
+        (ADVISOR_NUDGE_BINDING_ID, "post_tool_call"),
+        (ADVISOR_REVIEW_BINDING_ID, "post_llm_call"),
+    ],
+)
+def test_bindings_take_the_next_free_order(
+    binding_id: str, point: RustHookPoint
+) -> None:
     existing = RustHarnessHookBinding(
         id="user:0", point="post_tool_call", order=4, selector=Always()
     )
 
-    merged = merge_advisor_nudge_hook(CompiledHooks(bindings=(existing,)))
+    merged = _bind_after_last(CompiledHooks(bindings=(existing,)), binding_id, point)
 
-    assert [binding.id for binding in merged.bindings] == [
-        "user:0",
-        ADVISOR_NUDGE_BINDING_ID,
-    ]
+    assert [binding.id for binding in merged.bindings] == ["user:0", binding_id]
     assert merged.bindings[-1].order == 5
-    assert merged.bindings[-1].point == "post_tool_call"
+    assert merged.bindings[-1].point == point
 
 
 @pytest.mark.asyncio
@@ -454,21 +500,6 @@ async def test_the_finish_check_skips_off_subagents_consulted_and_tool_calls(
     assert isinstance(
         await _review(review, _final(), tmp_path), RustCompletionHookAccept
     )
-
-
-def test_review_binding_takes_the_next_free_order() -> None:
-    existing = RustHarnessHookBinding(
-        id="user:0", point="post_tool_call", order=4, selector=Always()
-    )
-
-    merged = merge_advisor_review_hook(CompiledHooks(bindings=(existing,)))
-
-    assert [binding.id for binding in merged.bindings] == [
-        "user:0",
-        ADVISOR_REVIEW_BINDING_ID,
-    ]
-    assert merged.bindings[-1].order == 5
-    assert merged.bindings[-1].point == "post_llm_call"
 
 
 def test_advisor_hooks_exempt_the_builtin_tool_from_helper_worker_rules() -> None:
