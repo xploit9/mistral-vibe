@@ -114,9 +114,10 @@ sharing it.
 
 `--run-status DIR` reads a JSON status object without starting a session.
 `unsettled` means the claimed process is still running and the matching final
-export has yet to appear. `abandoned` means the recorded process exited, or its
-PID now belongs to a process with a different start time, and no final export
-was written. A claim from an older CLI without process identity remains
+export has yet to appear. `abandoned` means the recorded process exited, its PID
+now belongs to a process with a different start time, or its PID belongs to a
+process this user cannot open, and no final export was written. A claim from an
+older CLI without process identity remains
 `unsettled`.
 `settled` adds the originating `session_id`, `outcome` and `exit_code`.
 Malformed or mismatched files make the status command fail. Its own exit code
