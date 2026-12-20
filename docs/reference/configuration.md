@@ -249,8 +249,9 @@ The advisor reads the session's conversation: the
 user's messages, the main model's replies, and its tool calls with their
 results, including the current turn's. It reads up to the latest 500 history
 entries. A long history keeps the oldest entries up to about one quarter of
-the transcript budget, pins the latest user message, and fills the rest with
-the newest entries, about 120,000 characters in all. The opening entries are
+the transcript budget, pins the latest user message and the latest
+`orca orchestration brief` tool call and result, and fills the rest with the
+newest entries, about 120,000 characters in all. The opening entries are
 shortened to 8,000 characters and the newest entries to 4,000. When older
 history exists beyond the latest 500 entries, the transcript marks the omitted
 history before its first retained entry. The main model can add the question it

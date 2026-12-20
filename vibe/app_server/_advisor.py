@@ -396,6 +396,20 @@ def _entry_text(entry: PublicHistoryEntry) -> str | None:
             return None
 
 
+# shortcut: names Orca's brief command; replace with a generic "task source" marker if Vibe gains one.
+def _runs_orca_brief(text: str) -> bool:
+    call = text.partition("\n[result] ")[0]
+    _, separator, arguments = call.partition("] ")
+    if not call.startswith("[tool ") or not separator:
+        return False
+    try:
+        payload = json.loads(arguments)
+    except json.JSONDecodeError:
+        return False
+    command = payload.get("command") if isinstance(payload, dict) else None
+    return isinstance(command, str) and "orchestration brief" in command
+
+
 def render_transcript(
     history: Sequence[PublicHistoryEntry],
     budget: int = _TRANSCRIPT_CHARS,
@@ -403,20 +417,25 @@ def render_transcript(
     has_older_entries: bool = False,
 ) -> str:
     """The conversation as the advisor reads it: the oldest entries up to a
-    quarter of ``budget``, the latest user message and the newest entries that
-    fit, each clipped, gaps marked.
+    quarter of ``budget``, the latest user message, the latest Orca brief and the
+    newest entries that fit, each clipped, gaps marked.
     """
-    texts = [
-        (_clip(text, _OPENING_ENTRY_CHARS), _clip(text, _ENTRY_CHARS))
-        for entry in history
-        if (text := _entry_text(entry))
-    ]
+    texts: list[tuple[str, str]] = []
+    briefs: list[int] = []
+    for entry in history:
+        if not (text := _entry_text(entry)):
+            continue
+        texts.append((_clip(text, _OPENING_ENTRY_CHARS), _clip(text, _ENTRY_CHARS)))
+        if _runs_orca_brief(text):
+            briefs.append(len(texts) - 1)
     if not texts:
         return ""
     users = [
         i for i, (opening, _) in enumerate(texts) if opening.startswith("[user]\n")
     ]
-    pinned = {users[-1]} if users else set[int]()
+    pinned = {users[-1]: texts[users[-1]][1]} if users else {}
+    if briefs:
+        pinned[briefs[-1]] = texts[briefs[-1]][0]
     opening_budget = budget // 4
     kept: dict[int, str] = {}
     used = 0
@@ -425,10 +444,9 @@ def render_transcript(
             break
         kept[i] = part
         used += len(part)
-    for i in pinned:
+    for i, part in pinned.items():
         if i in kept:
             continue
-        part = texts[i][1]
         kept[i] = part
         used += len(part)
     for i in reversed(range(len(texts))):

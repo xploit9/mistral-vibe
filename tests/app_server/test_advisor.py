@@ -151,13 +151,15 @@ def _message(role: Literal["user", "assistant"], text: str) -> PublicMessageEntr
     )  # fmt: skip
 
 
-def _effect(output: str, *, running: bool = False) -> PublicEffectEntry:
+def _effect(
+    output: str, *, command: str = "pytest", running: bool = False
+) -> PublicEffectEntry:
     return PublicEffectEntry(
         id=output[:20], session_id="s", created_at=0, updated_at=0,
         generation_status=PublicEntryGenerationStatus.COMPLETED, title="bash",
         detail=GenericEffectDetail(
             tool_name="bash", display=EffectCallDisplay(summary="bash", status_text=""),
-            input={"command": "pytest"},
+            input={"command": command},
         ),
         state=RunningEffectState()
         if running
@@ -193,7 +195,7 @@ def test_the_transcript_keeps_both_requests_and_the_newest_entries_within_budget
     assert render_transcript([]) == ""
 
 
-def test_the_transcript_keeps_an_orca_brief_in_the_opening_budget() -> None:
+def test_the_transcript_keeps_an_orca_brief_after_skills_fill_the_opening() -> None:
     pointer = _message(
         "user", "Get your task via `orca orchestration brief --dispatch ctx_test`."
     )
@@ -205,7 +207,8 @@ def test_the_transcript_keeps_an_orca_brief_in_the_opening_budget() -> None:
     )
     history: list[PublicHistoryEntry] = [
         pointer,
-        _effect(brief_text),
+        *(_effect(f"skill {i} " + "s" * 6_990) for i in range(5)),
+        _effect(brief_text, command="orca orchestration brief --dispatch ctx_test"),
         *(_message("assistant", f"newer {i} " + "x" * 5_000) for i in range(100)),
     ]
 
