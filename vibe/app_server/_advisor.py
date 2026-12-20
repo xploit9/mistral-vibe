@@ -8,6 +8,7 @@ from functools import partial
 from http import HTTPStatus
 import json
 from pathlib import Path
+import re
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -397,17 +398,15 @@ def _entry_text(entry: PublicHistoryEntry) -> str | None:
 
 
 # shortcut: names Orca's brief command; replace with a generic "task source" marker if Vibe gains one.
-def _runs_orca_brief(text: str) -> bool:
-    call = text.partition("\n[result] ")[0]
-    _, separator, arguments = call.partition("] ")
-    if not call.startswith("[tool ") or not separator:
+_ORCA_BRIEF_CALL = re.compile(r"\borca(?:\.exe|\.cmd)?\s+orchestration\s+brief\b")
+
+
+def _runs_orca_brief(entry: PublicEffectEntry) -> bool:
+    payload = effect_input_json(entry.detail)
+    if not isinstance(payload, dict):
         return False
-    try:
-        payload = json.loads(arguments)
-    except json.JSONDecodeError:
-        return False
-    command = payload.get("command") if isinstance(payload, dict) else None
-    return isinstance(command, str) and "orchestration brief" in command
+    command = payload.get("command")
+    return isinstance(command, str) and bool(_ORCA_BRIEF_CALL.search(command))
 
 
 def _opening_entries(
@@ -430,7 +429,7 @@ def render_transcript(
     has_older_entries: bool = False,
 ) -> str:
     """The conversation as the advisor reads it: the oldest entries up to a
-    quarter of ``budget``, the latest user message, the latest Orca brief and the
+    quarter of ``budget``, the latest user message, the first Orca brief and the
     newest entries that fit, each clipped, gaps marked.
     """
     texts: list[tuple[str, str]] = []
@@ -439,7 +438,7 @@ def render_transcript(
         if not (text := _entry_text(entry)):
             continue
         texts.append((_clip(text, _OPENING_ENTRY_CHARS), _clip(text, _ENTRY_CHARS)))
-        if _runs_orca_brief(text):
+        if isinstance(entry, PublicEffectEntry) and _runs_orca_brief(entry):
             briefs.append(len(texts) - 1)
     if not texts:
         return ""
@@ -450,7 +449,7 @@ def render_transcript(
     if users:
         pinned[users[-1]] = texts[users[-1]][1]
     if briefs:
-        pinned[briefs[-1]] = texts[briefs[-1]][0]
+        pinned[briefs[0]] = texts[briefs[0]][0]
     kept: dict[int, str] = {}
     used = 0
     if not has_older_entries:
