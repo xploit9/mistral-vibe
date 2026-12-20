@@ -250,7 +250,7 @@ user's messages, the main model's replies, and its tool calls with their
 results, including the current turn's. It reads up to the latest 500 history
 entries. When the session fits within that window, it keeps the oldest entries
 up to about one quarter of the transcript budget. It pins the latest user
-message and the latest `orca orchestration brief` tool call and result, then
+message and the first `orca orchestration brief` tool call and result, then
 fills the rest with the newest entries, about 120,000 characters in all. The
 opening entries and the pinned brief are shortened to 8,000 characters, and the
 newest entries to 4,000. When older history exists beyond the latest 500

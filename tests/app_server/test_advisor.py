@@ -219,6 +219,51 @@ def test_the_transcript_keeps_an_orca_brief_after_skills_fill_the_opening() -> N
     assert "[... " in transcript and " entries omitted ...]" in transcript
 
 
+def test_a_later_command_mentioning_the_orca_brief_does_not_replace_it() -> None:
+    brief_text = "TASK: REAL-BRIEF-SENTINEL fix the advisor\n" + "a" * 6_000
+    history: list[PublicHistoryEntry] = [
+        _message(
+            "user", "Get your task via `orca orchestration brief --dispatch ctx_test`."
+        ),
+        _effect(brief_text, command="orca orchestration brief --dispatch ctx_test"),
+        *(_message("assistant", f"work {i} " + "x" * 5_000) for i in range(20)),
+        _effect(
+            "docs/x.md:3: the orchestration brief text",
+            command="git grep -n 'orchestration brief'",
+        ),
+        *(_message("assistant", f"newer {i} " + "x" * 5_000) for i in range(60)),
+    ]
+
+    transcript = render_transcript(history, has_older_entries=True)
+
+    assert "REAL-BRIEF-SENTINEL" in transcript
+    assert "docs/x.md:3" not in transcript
+
+
+def test_a_later_orca_brief_fragment_does_not_replace_the_first_brief() -> None:
+    first_brief = "TASK: FIRST-BRIEF-SENTINEL fix the advisor\n" + "a" * 6_000
+    later_fragment = "TASK: SECOND-PAGE-SENTINEL\n" + "b" * 6_000
+    history: list[PublicHistoryEntry] = [
+        _message(
+            "user", "Get your task via `orca orchestration brief --dispatch ctx_test`."
+        ),
+        _effect(first_brief, command="orca orchestration brief --dispatch ctx_test"),
+        *(_message("assistant", f"work {i} " + "x" * 5_000) for i in range(20)),
+        _effect(
+            later_fragment,
+            command=(
+                "orca orchestration brief --dispatch ctx_test | sed -n '100,250p'"
+            ),
+        ),
+        *(_message("assistant", f"newer {i} " + "x" * 5_000) for i in range(60)),
+    ]
+
+    transcript = render_transcript(history, has_older_entries=True)
+
+    assert "FIRST-BRIEF-SENTINEL" in transcript
+    assert "SECOND-PAGE-SENTINEL" not in transcript
+
+
 def test_the_transcript_marks_older_history_before_its_first_kept_entry() -> None:
     transcript = render_transcript(
         [_message("user", "latest window entry")], has_older_entries=True
@@ -230,7 +275,7 @@ def test_the_transcript_marks_older_history_before_its_first_kept_entry() -> Non
     assert render_transcript([], has_older_entries=True) == ""
 
 
-def test_older_history_skips_the_opening_but_still_pins_the_latest_orca_brief() -> None:
+def test_older_history_skips_the_opening_but_still_pins_the_orca_brief() -> None:
     brief_text = (
         "TASK: fix the advisor context\n"
         + "a" * 3_000
