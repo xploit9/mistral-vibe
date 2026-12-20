@@ -316,6 +316,42 @@ async def test_millisecond_timings_do_not_hide_an_identical_failure(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("first_output", "second_output", "third_output"),
+    [
+        pytest.param("[0.12,0.34]", "[0.15,0.39]", "[0.11,0.37]", id="list"),
+        pytest.param("10:31:23,481", "10:31:24,002", "10:31:25,123", id="timestamp"),
+        pytest.param("98ms", "120ms", "135ms", id="milliseconds"),
+        pytest.param("1,234ms", "2,034ms", "1,087ms", id="grouped-ms"),
+    ],
+)
+async def test_changing_timings_and_compact_number_lists_do_not_hide_a_repeat(
+    tmp_path: Path, first_output: str, second_output: str, third_output: str
+) -> None:
+    nudge = _Nudge(tmp_path)
+
+    first = await nudge(_bash(_FAILING), _ran(1, first_output))
+    second = await nudge(_bash(_FAILING), _ran(1, second_output))
+    third = await nudge(_bash(_FAILING), _ran(1, third_output))
+
+    assert ADVISOR_NUDGE not in first + second
+    assert third[-1] == ADVISOR_NUDGE
+
+
+@pytest.mark.asyncio
+async def test_a_changed_fractional_count_is_progress_not_a_repeat(
+    tmp_path: Path,
+) -> None:
+    nudge = _Nudge(tmp_path)
+
+    first = await nudge(_bash(_FAILING), _ran(1, "3.5,5 failed"))
+    second = await nudge(_bash(_FAILING), _ran(1, "3.5,5 failed"))
+    third = await nudge(_bash(_FAILING), _ran(1, "3.5,6 failed"))
+
+    assert ADVISOR_NUDGE not in first + second + third
+
+
+@pytest.mark.asyncio
 async def test_a_changed_failure_count_is_progress_not_a_repeat(tmp_path: Path) -> None:
     nudge = _Nudge(tmp_path)
 
