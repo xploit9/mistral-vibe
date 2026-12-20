@@ -103,11 +103,12 @@ pub fn claim_run(dir: &Path, id: &RunId) -> io::Result<()> {
         super::require_absent(dir, name)?;
     }
 
+    let process_start_time = current_process_start_time().ok();
     let claim = RunClaim {
         schema_version: CLAIM_SCHEMA_VERSION,
         run_id: id.as_str().to_owned(),
-        pid: Some(std::process::id()),
-        process_start_time: Some(current_process_start_time()?),
+        pid: process_start_time.map(|_| std::process::id()),
+        process_start_time,
     };
     let mut staged = tempfile::NamedTempFile::new_in(dir)?;
     serde_json::to_writer(&mut staged, &claim)?;
