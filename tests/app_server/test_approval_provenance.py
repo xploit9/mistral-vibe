@@ -15,8 +15,10 @@ from vibe.app_server.approvals.gate import (
     ApprovalTransport,
     OpenApproval,
     RuleAnswer,
+    RuleDecision,
     SessionMode,
     UserAnswer,
+    UserChoice,
 )
 from vibe.app_server.approvals.policy import ConversationFacts
 
@@ -34,7 +36,12 @@ from vibe.app_server.approvals.policy import ConversationFacts
     ],
 )
 async def test_approval_provenance_counts_only_sanitized_settled_decisions(
-    bypass: bool, can_prompt: bool, rule: str, choice: str, bucket: str, source: str
+    bypass: bool,
+    can_prompt: bool,
+    rule: RuleDecision,
+    choice: UserChoice,
+    bucket: str,
+    source: str,
 ) -> None:
     transport = create_autospec(ApprovalTransport, instance=True)
     rules = create_autospec(ApprovalRules, instance=True)
@@ -78,11 +85,17 @@ async def test_approval_provenance_counts_only_sanitized_settled_decisions(
     assert gate.approval_provenance("ask").model_dump(mode="json") == snapshot
 
 
-def test_session_api_provenance_uses_runtime_accept_edits_policy() -> None:
+@pytest.mark.parametrize(
+    ("gate_bypass", "expected"), [(False, "accept_edits"), (True, "bypass")]
+)
+def test_session_api_provenance_reports_gate_bypass_over_runtime_policy(
+    gate_bypass: bool, expected: str
+) -> None:
     gate = create_autospec(ApprovalGate, instance=True)
     gate.approval_provenance.side_effect = lambda policy: ApprovalProvenance(
         policy_at_snapshot=policy
     )
+    gate.mode = SessionMode(lambda: gate_bypass, lambda: False, lambda: False)
     path = cast(Any, SessionApiPath.__new__(SessionApiPath))
     path._gate = gate
     path._adapter = SimpleNamespace(
@@ -95,7 +108,7 @@ def test_session_api_provenance_uses_runtime_accept_edits_policy() -> None:
     snapshot = path.approval_provenance()
 
     assert snapshot is not None
-    assert snapshot["policy_at_snapshot"] == "accept_edits"
+    assert snapshot["policy_at_snapshot"] == expected
     assert snapshot["filesystem_enforcement"] is False
     assert snapshot["network_enforcement"] is False
-    gate.approval_provenance.assert_called_once_with("accept_edits")
+    gate.approval_provenance.assert_called_once_with(expected)

@@ -6,12 +6,14 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 import gzip
+import time
 
 import brotli
 import httpx2
 import pytest
 
 from vibe import __version__
+from vibe.app_server.web_tools._html_markdown import html_to_markdown
 from vibe.app_server.web_tools._web_fetch import WebFetchError, run_web_fetch
 from vibe.core.tools.builtins.web_fetch import WebFetchArgs, WebFetchConfig
 
@@ -71,6 +73,20 @@ async def _local_http_server(handler: RequestHandler):
         yield port
 
 
+def test_hidden_style_check_finishes_quickly_on_long_whitespace() -> None:
+    spaces = " " * 200_000
+
+    started = time.perf_counter()
+    markdown = html_to_markdown(
+        f'<main><p style="opacity:0{spaces}x">Visible</p></main>',
+        base_url="https://example.test/article",
+    )
+    elapsed = time.perf_counter() - started
+
+    assert elapsed < 5.0
+    assert "Visible" in markdown
+
+
 @pytest.mark.asyncio
 async def test_honest_headers_html_sanitization_and_untrusted_wrapping() -> None:
     captured_headers: dict[str, str] = {}
@@ -90,6 +106,7 @@ async def test_honest_headers_html_sanitization_and_untrusted_wrapping() -> None
           <p style="display: none">HIDDEN DISPLAY NONE INJECTION</p>
           <p style="visibility:hidden">HIDDEN VISIBILITY INJECTION</p>
           <p style="opacity: 0">HIDDEN OPACITY ZERO</p>
+          <p style="opacity: 0 !important">HIDDEN IMPORTANT OPACITY</p>
           <p style="font-size: 0px">HIDDEN FONT ZERO</p>
           <p style="color: transparent">HIDDEN TRANSPARENT</p>
           <p style="opacity: 0.5; font-size: 14px">SEMI-VISIBLE OK</p>
@@ -152,6 +169,7 @@ async def test_honest_headers_html_sanitization_and_untrusted_wrapping() -> None
         "HIDDEN DISPLAY NONE",
         "HIDDEN VISIBILITY",
         "HIDDEN OPACITY ZERO",
+        "HIDDEN IMPORTANT OPACITY",
         "HIDDEN FONT ZERO",
         "HIDDEN TRANSPARENT",
         "HIDDEN ATTR",

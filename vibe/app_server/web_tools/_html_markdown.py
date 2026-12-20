@@ -28,10 +28,10 @@ _HIDDEN_STYLE_RE = re.compile(
     r"(?:^|;)\s*(?:"
     r"display\s*:\s*none"
     r"|visibility\s*:\s*hidden"
-    r"|opacity\s*:\s*0(?:\.0+)?(?=\s*(?:!important)?\s*(?:;|$))"
-    r"|font-size\s*:\s*0(?:\.0+)?(?:px|em|rem|pt|%|ex|ch|vw|vh)?(?=\s*(?:!important)?\s*(?:;|$))"
-    r"|color\s*:\s*transparent(?=\s*(?:!important)?\s*(?:;|$))"
-    r")\s*(?:!important)?\s*(?:;|$)",
+    r"|opacity\s*:\s*0(?:\.0+)?(?=\s*(?:!important\s*)?(?:;|$))"
+    r"|font-size\s*:\s*0(?:\.0+)?(?:px|em|rem|pt|%|ex|ch|vw|vh)?(?=\s*(?:!important\s*)?(?:;|$))"
+    r"|color\s*:\s*transparent(?=\s*(?:!important\s*)?(?:;|$))"
+    r")\s*(?:!important\s*)?(?:;|$)",
     re.IGNORECASE,
 )
 _EXCESS_NEWLINES_RE = re.compile(r"\n{3,}")

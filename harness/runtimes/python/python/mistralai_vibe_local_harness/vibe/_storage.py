@@ -8239,12 +8239,12 @@ _WINDOWS_LOCK_RETRY_S = 0.02
 
 
 @contextmanager
-def _lease_directory_lock(directory: Path, *, blocking: bool = True) -> Iterator[None]:
+def _lease_directory_lock(directory: Path) -> Iterator[None]:
     # Unlike touch, this keeps the registry mtime unchanged for polling readers.
     flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0)
     file = os.fdopen(os.open(directory / ".registry", flags, 0o600), "r+b")
     try:
-        _acquire_file_lock(file, blocking=blocking)
+        _acquire_file_lock(file, blocking=True)
     except BaseException:
         file.close()
         raise

@@ -115,14 +115,22 @@ def interruption_receipt(
         if entry.tool_call_id is not None
     }
     queue = state.turn_queue
+    first = history[0] if history else None
+    starts_at_turn_start = (
+        first is not None
+        and first.turn_id == turn_id
+        and isinstance(first, PublicMessageEntry)
+        and first.source == "turn_start"
+    )
     return InterruptionReceipt(
         turn_id=turn_id,
         tool_calls=calls,
         tool_history_partial=(
             (
                 state.history_before_cursor is not None
-                and bool(history)
-                and history[0].turn_id == turn_id
+                and first is not None
+                and first.turn_id == turn_id
+                and not starts_at_turn_start
             )
             or len(effects) > _MAX_RECEIPT_CALLS
         ),

@@ -202,10 +202,10 @@ def test_interruption_receipt_preserves_queue_identity_and_marks_unfinished_call
 
 
 @pytest.mark.parametrize(
-    ("first_turn_id", "expected"), [("turn", True), ("later", False)]
+    ("first_source", "expected"), [("turn_start", False), ("turn_steer", True)]
 )
-def test_interruption_receipt_marks_partial_history_only_at_the_turn_edge(
-    first_turn_id: str, expected: bool
+def test_interruption_receipt_marks_partial_history_only_mid_turn(
+    first_source: str, expected: bool
 ) -> None:
     state = PublicSessionState.model_validate({
         "event_id": 1,
@@ -220,10 +220,10 @@ def test_interruption_receipt_marks_partial_history_only_at_the_turn_edge(
             {
                 "id": "entry",
                 "session_id": "session",
-                "turn_id": first_turn_id,
+                "turn_id": "turn",
                 "type": "message",
                 "role": "user",
-                "source": "turn_start",
+                "source": first_source,
                 "content": [{"type": "text", "text": "Continue"}],
                 "created_at": 1,
                 "updated_at": 1,
@@ -277,19 +277,26 @@ async def test_live_interrupt_receipt_keeps_queued_input(
 
         events = turn.result()
 
+        def decode_receipt(event: ServerWarning) -> dict[str, object]:
+            details = event.params.warning.details
+            assert isinstance(details, dict)
+            receipt = details["receipt"]
+            assert isinstance(receipt, str)
+            return json.loads(receipt)
+
         async def receipt() -> dict[str, object]:
             for event in events:
                 if (
                     isinstance(event, ServerWarning)
                     and event.params.warning.code == "turn_interruption_receipt"
                 ):
-                    return json.loads((event.params.warning.details or {})["receipt"])
+                    return decode_receipt(event)
             async for event in session.events():
                 if (
                     isinstance(event, ServerWarning)
                     and event.params.warning.code == "turn_interruption_receipt"
                 ):
-                    return json.loads((event.params.warning.details or {})["receipt"])
+                    return decode_receipt(event)
             raise AssertionError("interruption receipt missing")
 
         observed = await asyncio.wait_for(receipt(), timeout=5)
