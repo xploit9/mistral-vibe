@@ -185,9 +185,12 @@ async def test_reports_a_new_holder_process_of_a_held_lease(tmp_path: Path) -> N
         }
     finally:
         await updates.aclose()
-        for process in (holder, bystander):
-            process.kill()
-            await process.wait()
+        if holder.returncode is None:
+            _kill_holder(holder, holder_pid)
+            await holder.wait()
+        assert bystander.stdin is not None
+        bystander.stdin.close()
+        await bystander.wait()
 
 
 @pytest.mark.asyncio
@@ -533,7 +536,8 @@ async def test_rechecks_a_holder_whose_diagnostic_names_another_live_process(
         assert await asyncio.wait_for(anext(updates), 5) == {SESSION_ID: None}
     finally:
         await updates.aclose()
-        bystander.kill()
+        assert bystander.stdin is not None
+        bystander.stdin.close()
         await bystander.wait()
 
 
