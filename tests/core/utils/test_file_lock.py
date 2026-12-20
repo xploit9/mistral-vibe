@@ -119,6 +119,36 @@ def test_windows_locking_uses_a_one_byte_region(
     assert path.read_bytes() == b""
 
 
+def test_windows_blocking_lock_gives_up_with_blocking_io_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    attempts = 0
+    now = 0.0
+
+    def always_locked(_descriptor: int, _mode: int, _length: int) -> None:
+        nonlocal attempts
+        attempts += 1
+        raise OSError("locked")
+
+    def sleep(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    fake_msvcrt = SimpleNamespace(LK_NBLCK=2, locking=always_locked)
+    monkeypatch.setattr(file_lock_module, "_is_windows", lambda: True)
+    monkeypatch.setattr(file_lock_module, "_WINDOWS_LOCK_WAIT_S", 0.05)
+    monkeypatch.setattr(
+        file_lock_module, "time", SimpleNamespace(monotonic=lambda: now, sleep=sleep)
+    )
+    monkeypatch.setitem(sys.modules, "msvcrt", fake_msvcrt)
+    path = tmp_path / "lease.lock"
+
+    with path.open("w+b") as file, pytest.raises(BlockingIOError):
+        file_lock_module.acquire_file_lock(file, blocking=True)
+
+    assert attempts > 1
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows file locking")
 def test_windows_blocking_lock_retries_before_a_second(tmp_path: Path) -> None:
     path = tmp_path / "lease.lock"
