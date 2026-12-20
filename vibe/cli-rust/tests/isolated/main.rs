@@ -127,5 +127,6 @@ mod whats_new_cache;
 mod windows_child;
 mod windows_mouse_capture;
 mod windows_vt_input;
+mod windows_vt_key_reader;
 mod work_tracking;
 mod workdir;

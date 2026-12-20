@@ -154,6 +154,7 @@ fn advisor_selection() {
     );
     assert_eq!(model_picker::advisor_alias(&app, "legacy"), Some("legacy"));
     assert_eq!(model_picker::advisor_alias(&app, "large"), None);
+    assert_eq!(model_picker::advisor_alias(&app, "Off"), Some(""));
 
     type_query(&mut app, "off");
     assert_eq!(model_picker::rows(&app), vec![Row::Default]);

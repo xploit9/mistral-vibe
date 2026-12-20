@@ -64,6 +64,12 @@ def test_claim_survives_concurrent_launch(
                     "state": "unsettled",
                     "run_id": "worker-7",
                 }
+                claim = json.loads(
+                    (output_dir / "run-claim.json").read_text(encoding="utf-8")
+                )
+                assert claim["run_id"] == "worker-7"
+                assert claim["pid"] > 0
+                assert isinstance(claim["process_start_time"], int)
                 for retry_args in (args, common, [*common, "--run-id", "other-worker"]):
                     retry = run_rust_vibe(e2e_workdir, retry_args, timeout=10)
                     assert retry.returncode == 1, retry.stderr
@@ -189,6 +195,11 @@ def test_required_verification_controls_exit_and_export(
     assert event["outcome"] == export.outcome == expected_outcome
     assert event["exit_code"] == result.returncode
     assert len(streaming_mock_server.requests) == 1
+    if case == "unknown_tree":
+        assert (
+            "Warning: verification worktree fingerprint could not be read:"
+            in result.stderr
+        )
     if case == "passed":
         assert export.run_id == "verified-worker"
         assert export.structured_result is not None

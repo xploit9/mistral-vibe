@@ -1,12 +1,16 @@
 //! OS-specific queries, one implementation per platform.
 
+mod process;
+
+pub use process::{current_process_start_time, process_start_time};
+
 #[cfg(windows)]
 mod windows;
 
 #[cfg(windows)]
 pub use windows::{
-    configure_vt_input, disable_window_input, enable_window_input, keep_input_mode, on_altgr_layer,
-    restore_vt_input,
+    configure_vt_input, disable_window_input, enable_window_input, in_orca_terminal,
+    keep_input_mode, on_altgr_layer, restore_vt_input,
 };
 
 #[cfg(windows)]
@@ -29,6 +33,12 @@ pub fn configure_vt_input() -> bool {
 
 #[cfg(not(windows))]
 pub fn restore_vt_input(_: bool) {}
+
+/// Only Orca's Windows terminal has VT input framing to preserve.
+#[cfg(not(windows))]
+pub fn in_orca_terminal() -> bool {
+    false
+}
 
 #[cfg(not(windows))]
 pub fn keep_input_mode() {}

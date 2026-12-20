@@ -1,7 +1,6 @@
 //! Bound and validate the caller-owned schema and the committed model answer.
 
-use std::fs::{self, File};
-use std::io::Read;
+use std::io;
 use std::path::Path;
 
 use serde::Deserialize;
@@ -34,17 +33,14 @@ pub(super) fn committed_answer(history: &Value, turn_id: Option<&str>) -> Option
 }
 
 pub(crate) fn read_output_schema(path: &Path) -> Result<Value, String> {
-    let metadata = fs::metadata(path).map_err(|error| format!("read output schema: {error}"))?;
-    if !metadata.is_file() {
-        return Err("the output schema must be a regular file".to_owned());
-    }
-    let mut bytes = Vec::new();
-    File::open(path)
-        .and_then(|file| file.take(MAX_SCHEMA_BYTES + 1).read_to_end(&mut bytes))
-        .map_err(|error| format!("read output schema: {error}"))?;
-    if bytes.len() as u64 > MAX_SCHEMA_BYTES {
-        return Err("the output schema exceeds 64 KiB".to_owned());
-    }
+    let bytes =
+        crate::utils::local_file::read_regular(path, MAX_SCHEMA_BYTES, true).map_err(|error| {
+            match error.kind() {
+                io::ErrorKind::InvalidData => "the output schema must be a regular file".to_owned(),
+                io::ErrorKind::InvalidInput => "the output schema exceeds 64 KiB".to_owned(),
+                _ => format!("read output schema: {error}"),
+            }
+        })?;
     serde_json::from_slice(&bytes).map_err(|_| "the output schema must be valid JSON".to_owned())
 }
 

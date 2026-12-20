@@ -83,17 +83,20 @@ impl WindowsEventSource {
     }
 }
 
-fn vt_record(record: &KeyEventRecord) -> bool {
-    record.virtual_key_code == 0
-        && record.virtual_scan_code == 0
-        && Handle::current_in_handle()
-            .and_then(|handle| ConsoleMode::from(handle).mode())
-            .is_ok_and(|mode| mode & ENABLE_VIRTUAL_TERMINAL_INPUT != 0)
+fn vt_input_enabled() -> bool {
+    Handle::current_in_handle()
+        .and_then(|handle| ConsoleMode::from(handle).mode())
+        .is_ok_and(|mode| mode & ENABLE_VIRTUAL_TERMINAL_INPUT != 0)
+}
+
+fn vt_record(record: &KeyEventRecord, vt_input: bool) -> bool {
+    vt_input && record.virtual_key_code == 0 && record.virtual_scan_code == 0
 }
 
 impl EventSource for WindowsEventSource {
     fn try_read(&mut self, timeout: Option<Duration>) -> std::io::Result<Option<InternalEvent>> {
         let poll_timeout = PollTimeout::new(timeout);
+        let vt_input = vt_input_enabled();
 
         loop {
             let mut wait = poll_timeout.leftover();
@@ -109,7 +112,7 @@ impl EventSource for WindowsEventSource {
                 if event_ready && number != 0 {
                     let event = match self.console.read_single_input_event()? {
                         // VT input preserves bracketed-paste framing in raw key records.
-                        InputRecord::KeyEvent(record) if vt_record(&record) => {
+                        InputRecord::KeyEvent(record) if vt_record(&record, vt_input) => {
                             if let Some(event) = self.read_vt_key(record) {
                                 return Ok(Some(event));
                             }

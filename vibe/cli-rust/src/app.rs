@@ -1263,10 +1263,7 @@ impl App {
     }
 
     pub(crate) fn main_input_cursor_blinks(&self) -> bool {
-        self.session.startup_config.cursor_blink
-            && !(cfg!(windows)
-                && std::env::var_os("ORCA_TERMINAL_HANDLE")
-                    .is_some_and(|handle| !handle.is_empty()))
+        self.session.startup_config.cursor_blink && !crate::platform::in_orca_terminal()
     }
 
     /// Only the main input ignores the shared blink phase when blinking is disabled.

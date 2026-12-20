@@ -664,6 +664,7 @@ mod setup_welcome_gate;
 mod setup_wire;
 #[path = "units/shared_server_client.rs"]
 mod shared_server_client;
+#[cfg(unix)]
 #[path = "units/shared_server_commands.rs"]
 mod shared_server_commands;
 #[path = "units/shared_server_hello.rs"]
@@ -674,10 +675,12 @@ mod shared_server_host_ids;
 mod shared_server_paths;
 #[path = "units/shared_server_private_paths.rs"]
 mod shared_server_private_paths;
+#[cfg(unix)]
 #[path = "units/shared_server_registry.rs"]
 mod shared_server_registry;
 #[path = "units/shared_server_report.rs"]
 mod shared_server_report;
+#[cfg(unix)]
 #[path = "units/shared_server_support.rs"]
 mod shared_server_support;
 #[path = "units/shared_server_windows_client.rs"]

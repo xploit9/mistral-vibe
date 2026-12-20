@@ -29,6 +29,19 @@ fn an_unknown_key_is_refused() {
 }
 
 #[test]
+fn rejects_environment_entries_std_cannot_hold() {
+    for text in [
+        r#"{"env": {"": "x"}}"#,
+        r#"{"env": {"A=B": "x"}}"#,
+        r#"{"env": {"A\u0000B": "x"}}"#,
+        r#"{"env": {"A": "x\u0000y"}}"#,
+        r#"{"app_server_env": {"A=B": "x"}}"#,
+    ] {
+        assert!(parse_launch_file(text).is_err(), "{text}");
+    }
+}
+
+#[test]
 fn a_single_quoted_windows_command_keeps_its_backslashes() {
     let cmd = r"'C:\Python312\python.exe' -P -c 'from vibe.app_server.stdio import main; main()' --cli-plugins";
     let launch = resolve_launch(Some(cmd.into()), None, None, false, None);
