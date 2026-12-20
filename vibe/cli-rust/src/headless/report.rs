@@ -102,20 +102,30 @@ pub(super) async fn build_report(
                 .cloned()
                 .and_then(|provenance| serde_json::from_value(provenance).ok());
             if collect_approval && approval_provenance.is_none() {
-                if let (Some(turn_id), Some(policy)) = (
-                    turn_id.as_deref(),
-                    rt.pointer("/runtime/activeApprovalPolicy/name")
-                        .and_then(Value::as_str),
-                ) {
-                    if let Ok(Ok(history)) =
-                        tokio::time::timeout_at(grace_ends, read_history(&client, &session_id))
-                            .await
-                    {
-                        approval_provenance = journal_approvals(&history, turn_id, policy);
-                        if rt["sandboxed"].as_bool() == Some(false) {
-                            if let Some(snapshot) = &mut approval_provenance {
-                                snapshot.filesystem_enforcement = Some(false);
-                                snapshot.network_enforcement = Some(false);
+                let bypass_tool_permissions = rt
+                    .pointer("/runtime/bypassToolPermissions")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let policy = rt
+                    .pointer("/runtime/activeApprovalPolicy/name")
+                    .and_then(Value::as_str);
+                if bypass_tool_permissions || policy.is_some() {
+                    if let Some(turn_id) = turn_id.as_deref() {
+                        if let Ok(Ok(history)) =
+                            tokio::time::timeout_at(grace_ends, read_history(&client, &session_id))
+                                .await
+                        {
+                            approval_provenance = journal_approvals(
+                                &history,
+                                turn_id,
+                                policy,
+                                bypass_tool_permissions,
+                            );
+                            if rt["sandboxed"].as_bool() == Some(false) {
+                                if let Some(snapshot) = &mut approval_provenance {
+                                    snapshot.filesystem_enforcement = Some(false);
+                                    snapshot.network_enforcement = Some(false);
+                                }
                             }
                         }
                     }
@@ -197,13 +207,22 @@ pub(super) async fn build_report(
     }
 }
 
-fn journal_approvals(history: &Value, turn_id: &str, policy: &str) -> Option<ApprovalProvenance> {
-    let policy_at_snapshot = match policy {
-        "ask" => ApprovalPolicy::Ask,
-        "accept-edits" => ApprovalPolicy::AcceptEdits,
-        "smart-approve" => ApprovalPolicy::Smart,
-        "auto-approve" => ApprovalPolicy::Bypass,
-        _ => return None,
+fn journal_approvals(
+    history: &Value,
+    turn_id: &str,
+    policy: Option<&str>,
+    bypass_tool_permissions: bool,
+) -> Option<ApprovalProvenance> {
+    let policy_at_snapshot = if bypass_tool_permissions {
+        ApprovalPolicy::Bypass
+    } else {
+        match policy {
+            Some("ask") => ApprovalPolicy::Ask,
+            Some("accept-edits") => ApprovalPolicy::AcceptEdits,
+            Some("smart-approve") => ApprovalPolicy::Smart,
+            Some("auto-approve") => ApprovalPolicy::Bypass,
+            _ => return None,
+        }
     };
     let mut result = ApprovalProvenance {
         policy_at_snapshot,
@@ -262,3 +281,6 @@ fn runtime_warnings(issues: Vec<ConfigIssue>) -> Option<Vec<RunWarning>> {
         .collect();
     (!warnings.is_empty()).then_some(warnings)
 }
+
+#[cfg(test)]
+mod tests;
