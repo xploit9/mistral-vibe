@@ -6,7 +6,7 @@ mod imp {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 
     use windows_sys::Win32::Foundation::{
-        ERROR_INVALID_PARAMETER, FILETIME, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+        ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, FILETIME, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
     };
     use windows_sys::Win32::System::Threading::{
         GetCurrentProcess, GetProcessTimes, OpenProcess, WaitForSingleObject,
@@ -37,7 +37,13 @@ mod imp {
         };
         if handle.is_null() {
             let error = io::Error::last_os_error();
-            return if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) {
+            // The run was started by this user, so a process this user cannot open is not that run.
+            return if matches!(
+                error.raw_os_error(),
+                Some(code)
+                    if code == ERROR_INVALID_PARAMETER as i32
+                        || code == ERROR_ACCESS_DENIED as i32
+            ) {
                 Ok(None)
             } else {
                 Err(error)

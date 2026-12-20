@@ -4,16 +4,15 @@
 use std::fs::{File, OpenOptions};
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
-use std::thread;
-use std::time::Duration;
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent};
 
 use crate::common::self_exec::self_command;
 use vibe_rs::platform::{configure_vt_input, restore_vt_input};
 use windows_sys::Win32::System::Console::{
-    GetConsoleMode, SetConsoleMode, WriteConsoleInputW, ENABLE_VIRTUAL_TERMINAL_INPUT,
-    INPUT_RECORD, INPUT_RECORD_0, KEY_EVENT, KEY_EVENT_RECORD, KEY_EVENT_RECORD_0,
+    FlushConsoleInputBuffer, GetConsoleMode, SetConsoleMode, WriteConsoleInputW,
+    ENABLE_VIRTUAL_TERMINAL_INPUT, INPUT_RECORD, INPUT_RECORD_0, KEY_EVENT, KEY_EVENT_RECORD,
+    KEY_EVENT_RECORD_0,
 };
 use windows_sys::Win32::System::Threading::CREATE_NEW_CONSOLE;
 
@@ -111,17 +110,15 @@ fn helper_vt_records_in_new_console() {
     assert!(changed);
     assert!(vt_input(&input));
 
-    write_units(&input, &[u16::from(b'\x1b')]);
-    let rest = input.try_clone().expect("clone console input");
-    let writer = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(10));
-        write_ascii(&rest, b"[200~ab\x1b[201~");
-    });
+    // SAFETY: `input` is an open console handle.
+    let flushed = unsafe { FlushConsoleInputBuffer(input.as_raw_handle()) };
+    assert_ne!(flushed, 0, "{}", std::io::Error::last_os_error());
+
+    write_ascii(&input, b"\x1b[200~ab\x1b[201~");
     assert_eq!(
         event::read().expect("read paste"),
         Event::Paste("ab".into())
     );
-    writer.join().expect("paste writer");
 
     write_units(&input, &[u16::from(b'\x1b')]);
     assert!(matches!(

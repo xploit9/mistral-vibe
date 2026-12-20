@@ -74,9 +74,6 @@ pub fn read_verification_receipts(
     path: &Path,
     cwd: Option<&Path>,
 ) -> io::Result<Vec<VerificationReceipt>> {
-    if !fs::metadata(path)?.is_file() {
-        return Err(invalid("verification receipts require a regular JSON file"));
-    }
     let data = match crate::utils::local_file::read_regular(path, MAX_RECEIPT_BYTES, true) {
         Ok(data) => data,
         Err(error) if error.kind() == io::ErrorKind::InvalidData => {

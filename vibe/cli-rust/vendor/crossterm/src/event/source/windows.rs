@@ -24,6 +24,7 @@ use crate::event::{
 
 pub(crate) struct WindowsEventSource {
     console: Console,
+    console_mode: ConsoleMode,
     poll: WinApiPoll,
     surrogate_buffer: Option<u16>,
     vt_surrogate: Option<u16>,
@@ -34,9 +35,12 @@ pub(crate) struct WindowsEventSource {
 
 impl WindowsEventSource {
     pub(crate) fn new() -> std::io::Result<WindowsEventSource> {
-        let console = Console::from(Handle::current_in_handle()?);
+        let input = Handle::current_in_handle()?;
+        let console = Console::from(input.clone());
+        let console_mode = ConsoleMode::from(input);
         Ok(WindowsEventSource {
             console,
+            console_mode,
 
             #[cfg(not(feature = "event-stream"))]
             poll: WinApiPoll::new(),
@@ -83,20 +87,15 @@ impl WindowsEventSource {
     }
 }
 
-fn vt_input_enabled() -> bool {
-    Handle::current_in_handle()
-        .and_then(|handle| ConsoleMode::from(handle).mode())
+fn vt_input_enabled(console_mode: &ConsoleMode) -> bool {
+    console_mode
+        .mode()
         .is_ok_and(|mode| mode & ENABLE_VIRTUAL_TERMINAL_INPUT != 0)
-}
-
-fn vt_record(record: &KeyEventRecord, vt_input: bool) -> bool {
-    vt_input && record.virtual_key_code == 0 && record.virtual_scan_code == 0
 }
 
 impl EventSource for WindowsEventSource {
     fn try_read(&mut self, timeout: Option<Duration>) -> std::io::Result<Option<InternalEvent>> {
         let poll_timeout = PollTimeout::new(timeout);
-        let vt_input = vt_input_enabled();
 
         loop {
             let mut wait = poll_timeout.leftover();
@@ -112,7 +111,11 @@ impl EventSource for WindowsEventSource {
                 if event_ready && number != 0 {
                     let event = match self.console.read_single_input_event()? {
                         // VT input preserves bracketed-paste framing in raw key records.
-                        InputRecord::KeyEvent(record) if vt_record(&record, vt_input) => {
+                        InputRecord::KeyEvent(record)
+                            if record.virtual_key_code == 0
+                                && record.virtual_scan_code == 0
+                                && vt_input_enabled(&self.console_mode) =>
+                        {
                             if let Some(event) = self.read_vt_key(record) {
                                 return Ok(Some(event));
                             }
