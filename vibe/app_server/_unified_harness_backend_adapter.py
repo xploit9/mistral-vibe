@@ -17580,6 +17580,7 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
         )
         writes_advisor = any(op.path == ADVISOR_MODEL_PATH for op in ops)
         previous_advisor = self._runtime.config.advisor_model
+        previous_consultable = self._can_consult_advisor()
         was_ephemeral = self._session.ephemeral
         operations = config_write_ops_to_patches(
             orchestrator.config,
@@ -17651,11 +17652,15 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
                 )
         await apply_derivation()
         advisor = self._runtime.config.advisor_model
+        consultable = self._can_consult_advisor()
         if writes_advisor and advisor != previous_advisor:
             await self._rebind_unpromoted_agent_types(was_ephemeral=was_ephemeral)
+        if (writes_advisor and advisor != previous_advisor) or (
+            consultable != previous_consultable
+        ):
             await self._tell_context_change(
                 ADVISOR_GUIDANCE.strip()
-                if advisor and self._can_consult_advisor()
+                if advisor and consultable
                 else "The advisor is off. Continue without consulting it."
             )
         self._telemetry.send_config_updated(

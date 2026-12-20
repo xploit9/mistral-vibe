@@ -88,7 +88,7 @@ ADVISOR_REVIEW = (
 _ECHOED_STATUS = re.compile(r"(-?\d+)\s*$")
 # Timings, timestamps and long IDs differ between two runs of the same failure;
 # counts stay, so a failing test count that changes is progress.
-_DIGITS = re.compile(r"\d+(?:[.:]\d+)+|\d{4,}")
+_DIGITS = re.compile(r"\d+(?:[.:]\d+)+(?:,\d+)?|\d{4,}|\d+(?=\s?ms\b)")
 # Repeated failures in a turn are counted; the reminder comes on the third.
 _REMIND_AFTER_FAILURES = 3
 

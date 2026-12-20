@@ -296,13 +296,34 @@ async def test_only_digits_changed_still_counts(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_millisecond_timings_do_not_hide_an_identical_failure(
+    tmp_path: Path,
+) -> None:
+    nudge = _Nudge(tmp_path)
+
+    first = await nudge(
+        _bash(_FAILING), _ran(1, "transform 98ms, setup 0ms, collect 210ms")
+    )
+    second = await nudge(
+        _bash(_FAILING), _ran(1, "transform 101ms, setup 1ms, collect 205ms")
+    )
+    third = await nudge(
+        _bash(_FAILING), _ran(1, "transform 104ms, setup 2ms, collect 207ms")
+    )
+
+    assert ADVISOR_NUDGE not in first + second
+    assert third[-1] == ADVISOR_NUDGE
+
+
+@pytest.mark.asyncio
 async def test_a_changed_failure_count_is_progress_not_a_repeat(tmp_path: Path) -> None:
     nudge = _Nudge(tmp_path)
 
     first = await nudge(_bash(_FAILING), _ran(1, "5 failed, 20 passed in 0.12s"))
-    second = await nudge(_bash(_FAILING), _ran(1, "1 failed, 24 passed in 0.31s"))
+    second = await nudge(_bash(_FAILING), _ran(1, "3 failed, 22 passed in 0.31s"))
+    third = await nudge(_bash(_FAILING), _ran(1, "1 failed, 24 passed in 0.45s"))
 
-    assert ADVISOR_NUDGE not in first + second
+    assert ADVISOR_NUDGE not in first + second + third
 
 
 @pytest.mark.asyncio

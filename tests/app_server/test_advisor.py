@@ -151,13 +151,15 @@ def _message(role: Literal["user", "assistant"], text: str) -> PublicMessageEntr
     )  # fmt: skip
 
 
-def _effect(output: str, *, running: bool = False) -> PublicEffectEntry:
+def _effect(
+    output: str, *, command: str = "pytest", running: bool = False
+) -> PublicEffectEntry:
     return PublicEffectEntry(
         id=output[:20], session_id="s", created_at=0, updated_at=0,
         generation_status=PublicEntryGenerationStatus.COMPLETED, title="bash",
         detail=GenericEffectDetail(
             tool_name="bash", display=EffectCallDisplay(summary="bash", status_text=""),
-            input={"command": "pytest"},
+            input={"command": command},
         ),
         state=RunningEffectState()
         if running
@@ -193,7 +195,7 @@ def test_the_transcript_keeps_both_requests_and_the_newest_entries_within_budget
     assert render_transcript([]) == ""
 
 
-def test_the_transcript_keeps_an_orca_brief_in_the_opening_budget() -> None:
+def test_the_transcript_keeps_an_orca_brief_after_skills_fill_the_opening() -> None:
     pointer = _message(
         "user", "Get your task via `orca orchestration brief --dispatch ctx_test`."
     )
@@ -205,7 +207,8 @@ def test_the_transcript_keeps_an_orca_brief_in_the_opening_budget() -> None:
     )
     history: list[PublicHistoryEntry] = [
         pointer,
-        _effect(brief_text),
+        *(_effect(f"skill {i} " + "s" * 6_990) for i in range(5)),
+        _effect(brief_text, command="orca orchestration brief --dispatch ctx_test"),
         *(_message("assistant", f"newer {i} " + "x" * 5_000) for i in range(100)),
     ]
 
@@ -227,6 +230,29 @@ def test_the_transcript_marks_older_history_before_its_first_kept_entry() -> Non
     assert render_transcript([], has_older_entries=True) == ""
 
 
+def test_older_history_skips_the_opening_but_still_pins_the_latest_orca_brief() -> None:
+    brief_text = (
+        "TASK: fix the advisor context\n"
+        + "a" * 3_000
+        + "BRIEF-SENTINEL: keep the Orca task for the advisor"
+        + "b" * 6_000
+    )
+    history: list[PublicHistoryEntry] = [
+        _message("assistant", "MID-SESSION-OPENING " + "x" * 1_000),
+        _message("user", "latest user request"),
+        _effect(brief_text, command="orca orchestration brief --dispatch ctx_test"),
+        *(_message("assistant", f"newer {i} " + "x" * 5_000) for i in range(100)),
+    ]
+
+    transcript = render_transcript(history, has_older_entries=True)
+
+    assert transcript.startswith("[... older entries omitted ...]")
+    assert "MID-SESSION-OPENING" not in transcript
+    assert "[user]\nlatest user request" in transcript
+    assert "BRIEF-SENTINEL: keep the Orca task for the advisor" in transcript
+    assert "newer 99 " in transcript
+
+
 @pytest.mark.asyncio
 async def test_a_consultation_sends_the_conversation_or_falls_back_to_the_question(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
@@ -237,15 +263,15 @@ async def test_a_consultation_sends_the_conversation_or_falls_back_to_the_questi
         briefs.append(brief)
         return "advice"
 
-    async def conversation() -> list[PublicHistoryEntry]:
-        return [_message("user", "TASK: fix the cache")]
+    async def conversation() -> AdvisorHistory:
+        return AdvisorHistory([_message("user", "TASK: fix the cache")])
 
     async def capped() -> AdvisorHistory:
         return AdvisorHistory(
             [_message("user", "TASK: fix the cache")], has_older_entries=True
         )
 
-    async def unreadable() -> list[PublicHistoryEntry]:
+    async def unreadable() -> AdvisorHistory:
         raise RuntimeError("closed")
 
     monkeypatch.setattr(_advisor, "request_advice", advise)

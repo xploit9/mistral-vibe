@@ -396,6 +396,33 @@ def _entry_text(entry: PublicHistoryEntry) -> str | None:
             return None
 
 
+# shortcut: names Orca's brief command; replace with a generic "task source" marker if Vibe gains one.
+def _runs_orca_brief(text: str) -> bool:
+    call = text.partition("\n[result] ")[0]
+    _, separator, arguments = call.partition("] ")
+    if not call.startswith("[tool ") or not separator:
+        return False
+    try:
+        payload = json.loads(arguments)
+    except json.JSONDecodeError:
+        return False
+    command = payload.get("command") if isinstance(payload, dict) else None
+    return isinstance(command, str) and "orchestration brief" in command
+
+
+def _opening_entries(
+    texts: Sequence[tuple[str, str]], budget: int
+) -> tuple[dict[int, str], int]:
+    kept: dict[int, str] = {}
+    used = 0
+    for i, (part, _) in enumerate(texts):
+        if kept and used + len(part) > budget:
+            break
+        kept[i] = part
+        used += len(part)
+    return kept, used
+
+
 def render_transcript(
     history: Sequence[PublicHistoryEntry],
     budget: int = _TRANSCRIPT_CHARS,
@@ -403,32 +430,34 @@ def render_transcript(
     has_older_entries: bool = False,
 ) -> str:
     """The conversation as the advisor reads it: the oldest entries up to a
-    quarter of ``budget``, the latest user message and the newest entries that
-    fit, each clipped, gaps marked.
+    quarter of ``budget``, the latest user message, the latest Orca brief and the
+    newest entries that fit, each clipped, gaps marked.
     """
-    texts = [
-        (_clip(text, _OPENING_ENTRY_CHARS), _clip(text, _ENTRY_CHARS))
-        for entry in history
-        if (text := _entry_text(entry))
-    ]
+    texts: list[tuple[str, str]] = []
+    briefs: list[int] = []
+    for entry in history:
+        if not (text := _entry_text(entry)):
+            continue
+        texts.append((_clip(text, _OPENING_ENTRY_CHARS), _clip(text, _ENTRY_CHARS)))
+        if _runs_orca_brief(text):
+            briefs.append(len(texts) - 1)
     if not texts:
         return ""
     users = [
         i for i, (opening, _) in enumerate(texts) if opening.startswith("[user]\n")
     ]
-    pinned = {users[-1]} if users else set[int]()
-    opening_budget = budget // 4
+    pinned: dict[int, str] = {}
+    if users:
+        pinned[users[-1]] = texts[users[-1]][1]
+    if briefs:
+        pinned[briefs[-1]] = texts[briefs[-1]][0]
     kept: dict[int, str] = {}
     used = 0
-    for i, (part, _) in enumerate(texts):
-        if kept and used + len(part) > opening_budget:
-            break
-        kept[i] = part
-        used += len(part)
-    for i in pinned:
+    if not has_older_entries:
+        kept, used = _opening_entries(texts, budget // 4)
+    for i, part in pinned.items():
         if i in kept:
             continue
-        part = texts[i][1]
         kept[i] = part
         used += len(part)
     for i in reversed(range(len(texts))):
@@ -454,8 +483,7 @@ async def consult_mid_turn(
     args: AdvisorConsultArgs,
     *,
     session_id: str,
-    history: Callable[[], Awaitable[AdvisorHistory | Sequence[PublicHistoryEntry]]]
-    | None,
+    history: Callable[[], Awaitable[AdvisorHistory]] | None,
     config: VibeConfigSchema,
     credentials_for: Callable[[str], ProviderCredentialProvider] | None,
     budget: SharedCompletionBudget | None,
@@ -477,12 +505,8 @@ async def consult_mid_turn(
         if history is not None:
             try:
                 loaded = await history()
-                transcript = (
-                    render_transcript(
-                        loaded.entries, has_older_entries=loaded.has_older_entries
-                    )
-                    if isinstance(loaded, AdvisorHistory)
-                    else render_transcript(loaded)
+                transcript = render_transcript(
+                    loaded.entries, has_older_entries=loaded.has_older_entries
                 )
             except Exception as exc:
                 logger.warning(

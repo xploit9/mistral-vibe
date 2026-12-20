@@ -11,6 +11,7 @@ import pytest
 import respx
 import tomli_w
 
+from vibe.app_server._advisor import ADVISOR_GUIDANCE
 from vibe.app_server.host import AppServerHost
 from vibe.app_server.models import CompletedEffectState, PublicEffectEntry
 from vibe.app_server.protocol import ConfigWriteOpWire
@@ -188,6 +189,71 @@ async def test_advisor_choice_reaches_the_current_session(
     _ = [event async for event in session.act("Verify the advisor is off.")]
     assert len(consulted) == 1
     assert "unknown subagent type" in root_requests[-1].lower()
+
+
+@pytest.mark.both_paths
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("disable", "enable"),
+    [
+        (
+            ConfigWriteOpWire(
+                op="set", path="/disabled_tools", value=["consult_advisor"]
+            ),
+            ConfigWriteOpWire(op="set", path="/disabled_tools", value=[]),
+        ),
+        (
+            ConfigWriteOpWire(
+                op="set", path="/tools/consult_advisor/permission", value="never"
+            ),
+            ConfigWriteOpWire(
+                op="set", path="/tools/consult_advisor/permission", value="ask"
+            ),
+        ),
+    ],
+    ids=["disabled-tools", "never-permission"],
+)
+async def test_advisor_tool_availability_change_updates_the_current_session(
+    disable: ConfigWriteOpWire,
+    enable: ConfigWriteOpWire,
+    backend_contract_session: AppServerSession,
+    backend_contract_mistral_api: respx.Route,
+    backend_contract_mistral_response: Callable[..., httpx.Response],
+) -> None:
+    session = backend_contract_session
+    configured = await session.resources.config.write(
+        [ConfigWriteOpWire(op="set", path="/advisor_model", value=_MODEL)],
+        reason="advisor on",
+    )
+    assert not configured.rejected and not configured.failures
+    bodies: list[dict[str, Any]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return backend_contract_mistral_response("Done.")
+
+    backend_contract_mistral_api.mock(side_effect=respond)
+    _ = [event async for event in session.act("Begin with the advisor.")]
+    changed = await session.resources.config.write([disable], reason="advisor off")
+    assert not changed.rejected and not changed.failures
+    _ = [event async for event in session.act("Continue without the advisor.")]
+    changed = await session.resources.config.write([enable], reason="advisor on")
+    assert not changed.rejected and not changed.failures
+    _ = [event async for event in session.act("Continue with the advisor.")]
+
+    assert len(bodies) == 3
+
+    def non_system(body: dict[str, Any]) -> str:
+        return json.dumps([m for m in body["messages"] if m.get("role") != "system"])
+
+    off_note = "The advisor is off. Continue without consulting it."
+    on_note = next(
+        line for line in ADVISOR_GUIDANCE.splitlines() if line.startswith("Continue")
+    )
+    assert off_note not in non_system(bodies[0])
+    assert off_note in non_system(bodies[1])
+    assert on_note not in non_system(bodies[1])
+    assert on_note in non_system(bodies[2])
 
 
 @pytest.mark.both_paths

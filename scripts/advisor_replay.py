@@ -27,7 +27,8 @@ import time
 from typing import Any, cast
 import uuid
 
-from vibe.app_server._advisor import _OPENING_ENTRY_CHARS, _clip
+from vibe.app_server._advisor import _OPENING_ENTRY_CHARS, AdvisorHistory, _clip
+from vibe.app_server._session_projection import HISTORY_PAGE_WINDOW
 
 VIBE_HOME = Path(os.environ.get("VIBE_HOME") or Path.home() / ".vibe")
 ROOT = VIBE_HOME / "logs/session/unified"
@@ -279,8 +280,11 @@ async def run(
             current[asyncio.current_task()] = key
             entries = _entries(case["entries"])
 
-            async def history() -> list[Any]:
-                return entries
+            async def history() -> AdvisorHistory:
+                return AdvisorHistory(
+                    entries[-HISTORY_PAGE_WINDOW:],
+                    has_older_entries=len(entries) > HISTORY_PAGE_WINDOW,
+                )
 
             started = time.perf_counter()
             try:
@@ -358,18 +362,19 @@ def score(paths: list[str]) -> None:
         for reason, count in sorted(kinds.items(), key=lambda kv: -kv[1]):
             print(f"    {count} x {reason}")
         first = [row["attempts"][0] for row in rows if row["attempts"]]
-        print(
-            "    first-attempt finishes:",
-            {
-                f: sum(a["finish"] == f for a in first)
-                for f in {a["finish"] for a in first}
-            },
-        )
-        print(
-            "    first-attempt output tokens median/max:",
-            statistics.median(a["output_tokens"] for a in first),
-            max(a["output_tokens"] for a in first),
-        )
+        if first:
+            print(
+                "    first-attempt finishes:",
+                {
+                    f: sum(a["finish"] == f for a in first)
+                    for f in {a["finish"] for a in first}
+                },
+            )
+            print(
+                "    first-attempt output tokens median/max:",
+                statistics.median(a["output_tokens"] for a in first),
+                max(a["output_tokens"] for a in first),
+            )
 
 
 if __name__ == "__main__":
