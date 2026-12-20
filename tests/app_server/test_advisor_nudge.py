@@ -300,9 +300,10 @@ async def test_a_changed_failure_count_is_progress_not_a_repeat(tmp_path: Path) 
     nudge = _Nudge(tmp_path)
 
     first = await nudge(_bash(_FAILING), _ran(1, "5 failed, 20 passed in 0.12s"))
-    second = await nudge(_bash(_FAILING), _ran(1, "1 failed, 24 passed in 0.31s"))
+    second = await nudge(_bash(_FAILING), _ran(1, "3 failed, 22 passed in 0.31s"))
+    third = await nudge(_bash(_FAILING), _ran(1, "1 failed, 24 passed in 0.45s"))
 
-    assert ADVISOR_NUDGE not in first + second
+    assert ADVISOR_NUDGE not in first + second + third
 
 
 @pytest.mark.asyncio
