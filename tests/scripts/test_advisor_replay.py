@@ -22,6 +22,32 @@ def test_score_skips_result_files_without_rows(
     assert capsys.readouterr().out == ""
 
 
+def test_score_skips_first_attempt_stats_when_no_case_reached_the_provider(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    results = tmp_path / "results-off.json"
+    results.write_text(
+        json.dumps({
+            "summary": {"label": "off"},
+            "rows": [
+                {
+                    "outcome": "failure",
+                    "text": "Advisor unavailable. disabled",
+                    "attempts": [],
+                    "seconds": 0.1,
+                }
+            ],
+        }),
+        encoding="utf-8",
+    )
+
+    advisor_replay.score([str(results)])
+
+    output = capsys.readouterr().out
+    assert "off: 1 cases | useful 0 (0%) | stub 0 | failed 1" in output
+    assert "first-attempt" not in output
+
+
 def _write_session(root: Path, items: list[dict[str, object]]) -> None:
     session = root / "session-a"
     generation = session / "generations" / "g1"

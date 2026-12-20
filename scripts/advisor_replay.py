@@ -362,18 +362,19 @@ def score(paths: list[str]) -> None:
         for reason, count in sorted(kinds.items(), key=lambda kv: -kv[1]):
             print(f"    {count} x {reason}")
         first = [row["attempts"][0] for row in rows if row["attempts"]]
-        print(
-            "    first-attempt finishes:",
-            {
-                f: sum(a["finish"] == f for a in first)
-                for f in {a["finish"] for a in first}
-            },
-        )
-        print(
-            "    first-attempt output tokens median/max:",
-            statistics.median(a["output_tokens"] for a in first),
-            max(a["output_tokens"] for a in first),
-        )
+        if first:
+            print(
+                "    first-attempt finishes:",
+                {
+                    f: sum(a["finish"] == f for a in first)
+                    for f in {a["finish"] for a in first}
+                },
+            )
+            print(
+                "    first-attempt output tokens median/max:",
+                statistics.median(a["output_tokens"] for a in first),
+                max(a["output_tokens"] for a in first),
+            )
 
 
 if __name__ == "__main__":
