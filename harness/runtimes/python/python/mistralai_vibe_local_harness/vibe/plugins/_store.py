@@ -17,6 +17,7 @@ from pathlib import Path, PurePosixPath
 import posixpath
 import secrets
 import shutil
+import stat
 import threading
 import time
 from typing import Annotated, Literal, Self
@@ -462,7 +463,7 @@ class PluginPackageStore:
                 if not path.is_file():
                     raise
         finally:
-            temporary.unlink(missing_ok=True)
+            _remove_file(temporary)
 
     def _write_manifest(self, manifest: PackageManifestV1) -> None:
         path = self._manifest_path(manifest.content_digest)
@@ -482,7 +483,7 @@ class PluginPackageStore:
                     raise
             _fsync_directory(path.parent)
         finally:
-            temporary.unlink(missing_ok=True)
+            _remove_file(temporary)
 
     def _read_manifest(self, content_digest: str) -> PackageManifestV1:
         path = self._manifest_path(content_digest)
@@ -716,9 +717,16 @@ def _harden_directories(root: Path) -> None:
     os.chmod(root, _CHECKOUT_DIRECTORY_MODE)
 
 
+def _remove_file(path: Path) -> None:
+    """Delete a file of ``tmp/``. Windows refuses while it is read-only, as a blob is."""
+    if os.name == "nt" and path.is_file() and not path.is_symlink():
+        os.chmod(path, stat.S_IWRITE)
+    path.unlink(missing_ok=True)
+
+
 def _remove_tree(path: Path) -> None:
     if path.is_symlink() or path.is_file():
-        path.unlink(missing_ok=True)
+        _remove_file(path)
         return
     for directory, _names, _files in os.walk(path, topdown=False):
         os.chmod(directory, _WRITABLE_DIRECTORY_MODE)
