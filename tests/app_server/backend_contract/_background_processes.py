@@ -33,7 +33,8 @@ def process_starting_model(
         last = messages[-1]
         if last["role"] == "tool":
             return backend_contract_mistral_response("Started.")
-        prompt = last_text(last)
+        # A resumed session's task context may precede the prompt in its message.
+        prompt = last_text(last).rsplit("</Context>\n", 1)[-1]
         command = commands.get(prompt)
         if command is None:
             return backend_contract_mistral_response(f"{prompt} answer")

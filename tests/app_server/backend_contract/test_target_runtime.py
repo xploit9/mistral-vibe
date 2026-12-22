@@ -20221,7 +20221,8 @@ async def _resident_resume(
         if (
             active_turn
             and not _is_child_call(request)
-            and "hold-turn" in str(last.get("content"))
+            # A resumed session's task context quotes the previous prompt.
+            and "hold-turn" in str(last.get("content")).rsplit("</Context>", 1)[-1]
         ):
             hold_entered.set()
             await release_hold.wait()
