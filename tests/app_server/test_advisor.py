@@ -5,8 +5,11 @@ import logging
 import re
 from typing import Any, Literal
 
+import httpx2
+from mistralai.client.errors import SDKError
 import pytest
 
+from tests.stubs.fake_utility_completion import FakeUtilityCompletion
 from vibe.app_server import _advisor
 from vibe.app_server._advisor import (
     ADVISOR_GUIDANCE,
@@ -375,7 +378,7 @@ def _reply(text: str, finish: str) -> Any:
 async def test_a_review_returns_partial_advice_or_says_why_it_has_none(
     monkeypatch: pytest.MonkeyPatch, replies: list[Any], outcome: str
 ) -> None:
-    from mistralai_vibe_local_harness.vibe import UtilityCompletionError
+    from vibe.core.llm.completion import UtilityCompletionError
 
     async def complete(**_: object) -> Any:
         step = replies.pop(0)
@@ -403,6 +406,36 @@ async def test_a_review_returns_partial_advice_or_says_why_it_has_none(
         with pytest.raises(AdvisorUnavailableError, match=outcome):
             await review
     assert not replies
+
+
+@pytest.mark.asyncio
+async def test_a_provider_refusal_is_named_through_the_real_completion_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """*Prepare*: The provider adapter refuses with HTTP 402; ``complete_once`` is real.
+    *Do*: Ask for a review.
+    *Assert*: The failure names the billing refusal, so the advisor catches the
+        error class ``complete_once`` raises, not one a test double raises.
+    """
+    monkeypatch.setenv("MISTRAL_API_KEY", "test-key")
+    provider = FakeUtilityCompletion(
+        error=SDKError("provider returned 402", httpx2.Response(402), "refused")
+    ).install(monkeypatch)
+    config = VibeConfigSchema(
+        models=_MODELS, active_model=_MAIN, advisor_model=_LARGE_4
+    )
+
+    with pytest.raises(AdvisorUnavailableError, match=r"billing \(HTTP 402\)"):
+        await _advisor.request_advice(
+            config,
+            config.models[_LARGE_4],
+            "brief",
+            session_id="s",
+            credentials_for=lambda _: None,  # type: ignore[arg-type, return-value]
+            budget=None,
+        )
+
+    assert len(provider.requests) == 1
 
 
 def test_a_long_question_is_clipped_not_refused() -> None:
@@ -443,7 +476,7 @@ async def test_each_consultation_logs_one_line_with_its_attempts(
     *Assert*: One line, at a level vibe.log keeps by default, gives the outcome,
         each attempt's finish reason and the session, and no question or advice text.
     """
-    from mistralai_vibe_local_harness.vibe import UtilityCompletionError
+    from vibe.core.llm.completion import UtilityCompletionError
 
     # Prepare
     async def complete(**_: object) -> Any:

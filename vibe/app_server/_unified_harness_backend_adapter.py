@@ -7459,6 +7459,7 @@ class UnifiedHarnessBackendHostAdapter:  # noqa: PLR0904 - implements app-server
         # keep this copy of it alive beside the one the session runs on.
         credentials_for = context.provider_credentials
         completion_budget = context.completion_budget
+        completion_backend = context.utility_completion_backend
         vibe = context.vibe_tools.runner_factory(
             context.storage_root,
             consult_advisor=lambda session_id, args: consult_mid_turn(
@@ -7468,6 +7469,7 @@ class UnifiedHarnessBackendHostAdapter:  # noqa: PLR0904 - implements app-server
                 config=orchestrator.config,
                 credentials_for=credentials_for,
                 budget=completion_budget.budget,
+                completion_backend=completion_backend,
             ),
             scheduled_loops=self.cron_scheduler,
             loop_anchor_of=self.loop_anchor_of,

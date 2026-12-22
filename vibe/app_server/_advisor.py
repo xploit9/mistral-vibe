@@ -29,6 +29,7 @@ from vibe.app_server.models import (
 from vibe.core.agents.models import AgentProfile
 from vibe.core.llm.completion import (
     CompletionTransport,
+    UtilityCompletionError,
     complete_once,
     completion_pricing,
 )
@@ -39,13 +40,10 @@ from vibe.observability.logging import logger
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
 
-    from mistralai_vibe_local_harness.vibe import (
-        ProviderCredentialProvider,
-        SharedCompletionBudget,
-        UtilityCompletionError,
-        UtilityReply,
-    )
+    from mistralai_vibe_local_harness.vibe import ProviderCredentialProvider
     from vibe.core.config import ModelConfig, VibeConfigSchema
+    from vibe.core.llm.completion import UtilityCompletionBackend, UtilityReply
+    from vibe.core.llm.completion_budget import RunCompletionBudget
 
 ADVISOR_MODEL_PATH = "/advisor_model"
 
@@ -236,14 +234,13 @@ async def request_advice(
     *,
     session_id: str | None,
     credentials_for: Callable[[str], ProviderCredentialProvider],
-    budget: SharedCompletionBudget | None,
+    budget: RunCompletionBudget | None,
+    completion_backend: UtilityCompletionBackend | None = None,
     attempts: list[str] | None = None,
 ) -> str:
     """The advice on ``brief``. ``attempts`` gets each provider call's finish
     reason, or "error" for a call that did not answer.
     """
-    from mistralai_vibe_local_harness.vibe import UtilityCompletionError
-
     attempts = [] if attempts is None else attempts
 
     messages = [
@@ -284,6 +281,7 @@ async def request_advice(
                 credentials=credentials_for(provider.name),
                 pricing=completion_pricing(model),
                 budget=budget,
+                completion_backend=completion_backend,
             )
 
             async def finish_review(**request: Any) -> UtilityReply:
@@ -485,7 +483,8 @@ async def consult_mid_turn(
     history: Callable[[], Awaitable[AdvisorHistory]] | None,
     config: VibeConfigSchema,
     credentials_for: Callable[[str], ProviderCredentialProvider] | None,
-    budget: SharedCompletionBudget | None,
+    budget: RunCompletionBudget | None,
+    completion_backend: UtilityCompletionBackend | None = None,
 ) -> AdvisorConsultResult:
     alias = advisor_model_alias(config)
     started = time.monotonic()
@@ -524,6 +523,7 @@ async def consult_mid_turn(
             session_id=session_id,
             credentials_for=credentials_for,
             budget=budget,
+            completion_backend=completion_backend,
             attempts=attempts,
         )
     except AdvisorUnavailableError as exc:
