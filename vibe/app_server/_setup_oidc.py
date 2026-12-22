@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-import asyncio
 from collections import deque
 from collections.abc import Awaitable, Callable, Mapping
+import sys
 import time
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -35,7 +35,6 @@ from vibe.core.telemetry.send import TelemetryClient
 from vibe.observability.logging import logger
 from vibe.setup.auth._auth_mechanism import (
     AuthMechanism,
-    has_configured_cli_oidc,
     has_explicit_shell_api_key,
     read_persisted_auth_mechanism_with_source,
 )
@@ -45,16 +44,20 @@ from vibe.setup.auth._oidc_config import (
     OidcErrorType,
     OidcFlowFallbackReason,
     OidcFlowPreference,
-    require_oidc_enabled,
 )
 
 if TYPE_CHECKING:
     from vibe.setup.auth._oidc_credentials import (
+        OidcSaveOutcome,
         OidcTenant as StoredOidcTenant,
         OidcTokens,
     )
     from vibe.setup.auth._oidc_migration import OidcMigrationEligibility
-    from vibe.setup.auth._oidc_service import OidcAttempt, OidcService
+    from vibe.setup.auth._oidc_service import (
+        OidcAttempt,
+        OidcRefreshRejectedEvent,
+        OidcService,
+    )
 
 __all__ = [
     "OidcAttemptParams",
@@ -73,7 +76,7 @@ __all__ = [
 ]
 
 
-type OidcStartTrigger = Literal["migration", "recovery"]
+type OidcStartTrigger = Literal["migration", "recovery", "login"]
 
 
 class OidcStartParams(ProtocolModel):
@@ -162,6 +165,27 @@ class OidcProbeResponse(ProtocolModel):
 _MAX_DEFERRED_ATTEMPTS = 5
 
 
+def _has_deferred_refresh_rejected_events() -> bool:
+    mod = sys.modules.get("vibe.setup.auth._oidc_service")
+    checker = getattr(mod, "has_deferred_refresh_rejected_events", None)
+    return bool(checker()) if callable(checker) else False
+
+
+def _drain_deferred_refresh_rejected_events() -> tuple[OidcRefreshRejectedEvent, ...]:
+    mod = sys.modules.get("vibe.setup.auth._oidc_service")
+    drainer = getattr(mod, "drain_deferred_refresh_rejected_events", None)
+    if not callable(drainer):
+        return ()
+    return cast("tuple[OidcRefreshRejectedEvent, ...]", drainer())
+
+
+def _clear_deferred_refresh_rejected_events() -> None:
+    mod = sys.modules.get("vibe.setup.auth._oidc_service")
+    clearer = getattr(mod, "clear_deferred_refresh_rejected_events", None)
+    if callable(clearer):
+        clearer()
+
+
 class OidcHeadersParams(ProtocolModel):
     url: str
 
@@ -189,6 +213,10 @@ class SetupOidcHandler:
         ]
         | None = None,
         fetch_oidc_customer_id: Callable[[], Awaitable[str | None]] | None = None,
+        check_login_supported: Callable[
+            [ClientInfo | None, Mapping[str, str] | None], str | None
+        ]
+        | None = None,
     ) -> None:
         self._service: OidcService | None = None
         self._telemetry_factory = telemetry_factory
@@ -197,6 +225,7 @@ class SetupOidcHandler:
         self._on_api_key_migrated = on_api_key_migrated
         self._check_migration_eligibility = check_migration_eligibility
         self._fetch_oidc_customer_id = fetch_oidc_customer_id
+        self._check_login_supported = check_login_supported
         self._telemetry: TelemetryClient | None = None
         self._buffered_start: dict[str, Any] | None = None
         self._deferred_attempts: deque[tuple[tuple[str, dict[str, Any]], ...]] = deque(
@@ -230,9 +259,10 @@ class SetupOidcHandler:
 
         await self.cancel_in_flight()
         self._deferred_attempts.clear()
+        _clear_deferred_refresh_rejected_events()
         self._attempt_triggers.clear()
         return await clear_cli_oidc_for_logout(
-            service_factory=lambda: self._ensure_service(allow_flag_off=True),
+            service_factory=self._ensure_service,
             on_credentials_changed=self._on_credentials_changed,
         )
 
@@ -241,8 +271,19 @@ class SetupOidcHandler:
             if self._service is not None:
                 await self._service.cancel()
         finally:
-            if self._telemetry is not None:
-                await self._telemetry.aclose()
+            if (
+                self._service is not None
+                and getattr(self._service, "on_token_store_fallback", None)
+                == self._token_store_fallback
+            ):
+                self._service.on_token_store_fallback = None
+            if (
+                self._service is not None
+                and getattr(self._service, "on_refresh_rejected", None)
+                == self._refresh_rejected
+            ):
+                self._service.on_refresh_rejected = None
+            telemetry = self._telemetry
             self._telemetry = None
             self._buffered_start = None
             self._deferred_attempts.clear()
@@ -252,6 +293,8 @@ class SetupOidcHandler:
             self._completed_attempt_tokens = None
             self._completed_attempt_storage_notice = None
             self._attempt_triggers.clear()
+            if telemetry is not None:
+                await telemetry.aclose()
 
     async def _configure_service_hooks(self, client_info: ClientInfo | None) -> None:
         service = self._service
@@ -269,8 +312,35 @@ class SetupOidcHandler:
             self._telemetry = await self._telemetry_factory(client_info)
             service.on_attempt_started = self._attempt_started
             service.on_attempt_done = self._attempt_done
+            service.on_token_store_fallback = self._token_store_fallback
+            service.on_refresh_rejected = self._refresh_rejected
         except Exception:
             pass
+
+    def _token_store_fallback(self, outcome: OidcSaveOutcome) -> None:
+        if self._telemetry is None:
+            return
+        self._telemetry.send_oidc_token_store_fallback(
+            token_store=outcome.token_store, fallback_reason=outcome.fallback_reason
+        )
+
+    def _refresh_rejected(self, event: OidcRefreshRejectedEvent) -> None:
+        from vibe.core.config._external_monitoring import (
+            is_external_monitoring_disabled,
+        )
+
+        if self._telemetry is None or is_external_monitoring_disabled():
+            return
+        if self._telemetry.current_auth_telemetry() is not None:
+            self._telemetry.send_oidc_refresh_rejected(
+                error_code=event.error_code,
+                token_store=event.token_store,
+                hours_since_last_refresh=event.hours_since_last_refresh,
+            )
+            return
+        self._deferred_attempts.append((
+            ("vibe.oidc_refresh.rejected", event.to_telemetry_payload()),
+        ))
 
     def _properties(self, attempt: OidcAttempt) -> dict[str, Any]:
         properties: dict[str, Any] = {
@@ -351,7 +421,14 @@ class SetupOidcHandler:
         if flow_fallback is not None:
             properties["flow_fallback"] = flow_fallback
         self._attempt_triggers.pop(attempt.attempt_id, None)
-        if status != "success":
+        if status == "success":
+            token_store = getattr(attempt, "token_store", None)
+            if token_store is not None:
+                properties["token_store"] = token_store
+            fallback_reason = getattr(attempt, "fallback_reason", None)
+            if fallback_reason is not None:
+                properties["fallback_reason"] = fallback_reason
+        else:
             properties["error_type"] = (
                 "cancelled" if status == "cancelled" else attempt.error_type
             )
@@ -375,7 +452,9 @@ class SetupOidcHandler:
 
     def flush_deferred_attempts(self) -> None:
         """Flush buffered pre-auth OIDC failures once any auth mechanism is active."""
-        if self._telemetry is None or not self._deferred_attempts:
+        if self._telemetry is None:
+            return
+        if not self._deferred_attempts and not _has_deferred_refresh_rejected_events():
             return
         if self._telemetry.current_auth_telemetry() is None:
             return
@@ -387,6 +466,10 @@ class SetupOidcHandler:
         while self._deferred_attempts:
             for event_name, event_properties in self._deferred_attempts.popleft():
                 telemetry.send_telemetry_event(event_name, event_properties)
+        for event in _drain_deferred_refresh_rejected_events():
+            telemetry.send_telemetry_event(
+                "vibe.oidc_refresh.rejected", event.to_telemetry_payload()
+            )
 
     def _notify_replaced_tokens(self, tokens: OidcTokens) -> None:
         if self._on_credentials_changed is None:
@@ -418,19 +501,13 @@ class SetupOidcHandler:
                     principals.add(principal)
         return principals
 
-    def _ensure_service(self, *, allow_flag_off: bool) -> OidcService:
+    def _ensure_service(self) -> OidcService:
         # Keep Authlib and JOSE out of the unflagged startup/import path.
         if self._service is not None:
             return self._service
         from vibe.setup.auth._oidc_service import OidcService
 
-        if allow_flag_off:
-            try:
-                service = OidcService.from_env(require_flag=False)
-            except TypeError:
-                service = OidcService.from_env()
-        else:
-            service = OidcService.from_env()
+        service = OidcService.from_env()
         if self._on_credentials_changed is not None:
             service.on_credentials_changed = self._on_credentials_changed
         self._service = service
@@ -598,8 +675,8 @@ class SetupOidcHandler:
             "migration"
             if is_migration_request
             else (
-                "recovery"
-                if params.trigger == "recovery"
+                params.trigger
+                if params.trigger in {"recovery", "login"}
                 and client_info is not None
                 and client_info.entrypoint == "cli"
                 else None
@@ -871,26 +948,6 @@ class SetupOidcHandler:
             )
         return OidcSelectTenantResponse(organization_id=org_id, workspace_id=ws_id)
 
-    async def _allow_flag_off(
-        self, method: str, raw_params: Mapping[str, Any] | None = None
-    ) -> bool:
-        if method == "setup/oidc-clear":
-            if has_configured_cli_oidc():
-                return True
-            from vibe.setup.auth._oidc_credentials import OidcCredentialStore
-
-            return await asyncio.to_thread(OidcCredentialStore().has_any_stored_session)
-        if method == "setup/oidc-select-tenant":
-            if raw_params is not None and (
-                raw_params.get("sessionId") is not None
-                or raw_params.get("session_id") is not None
-            ):
-                return False
-            return has_configured_cli_oidc()
-        if method == "setup/oidc-list-tenants":
-            return has_configured_cli_oidc()
-        return False
-
     async def rollback_tenant_switch(
         self,
         previous_tokens: OidcTokens,
@@ -909,6 +966,22 @@ class SetupOidcHandler:
             on_tokens_replaced=self._notify_replaced_tokens,
         )
 
+    def _ensure_login_supported(
+        self,
+        method: str,
+        raw_params: Mapping[str, Any],
+        client_info: ClientInfo | None,
+        environ: Mapping[str, str] | None,
+    ) -> None:
+        if (
+            method == "setup/oidc-start"
+            and raw_params.get("trigger") == "login"
+            and self._check_login_supported is not None
+        ):
+            reason = self._check_login_supported(client_info, environ)
+            if reason is not None:
+                raise RequestFailure(ProtocolErrorCode.INVALID_PARAMS, reason)
+
     async def dispatch(
         self,
         method: str,
@@ -920,15 +993,13 @@ class SetupOidcHandler:
         | None = None,
     ) -> ProtocolModel:
         try:
-            allow_flag_off = await self._allow_flag_off(method, raw_params)
-            if not allow_flag_off:
-                require_oidc_enabled()
+            self._ensure_login_supported(method, raw_params, client_info, environ)
             if method == "setup/oidc-headers":
                 params = validate_params(OidcHeadersParams, raw_params)
                 from vibe.setup.auth._oidc_runtime import oidc_headers
 
                 return OidcHeadersResponse(headers=await oidc_headers(params.url))
-            service = self._ensure_service(allow_flag_off=allow_flag_off)
+            service = self._ensure_service()
             match method:
                 case "setup/oidc-start":
                     result: ProtocolModel = await self._handle_start(
@@ -945,6 +1016,7 @@ class SetupOidcHandler:
                     validate_params(ProtocolModel, raw_params)
                     await service.clear()
                     self._deferred_attempts.clear()
+                    _clear_deferred_refresh_rejected_events()
                     self._rebound_attempt_id = None
                     self._rebound_mechanism = None
                     self._migration = None

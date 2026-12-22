@@ -26,6 +26,7 @@ pub(super) fn run_command(
     crate::telemetry::slash_command_used(app, command, "builtin");
     match command {
         "/exit" => return true,
+        "/login" => super::login::run(app, client),
         "/logout" => super::logout::run(app, client),
         "/config" => config::open(app, client, config_tx),
         "/release-notes" | "/whatsnew" => crate::release_notes::open(app),
@@ -55,6 +56,7 @@ pub(super) fn run_command(
         "/trusted-folders" => crate::trusted_folders::show(app, client),
         "/hooks" => crate::hooks::show(app, client),
         "/context" => crate::context_app::open(app, client),
+        "/scratchpad" => crate::scratchpad::open(app, client),
         "/btw" => crate::side_question::command(app, client, command_args(value)),
         "/reload-plugins" => crate::plugins::reload(app, client),
         "/skills" => crate::skills_browser::show(app, client),

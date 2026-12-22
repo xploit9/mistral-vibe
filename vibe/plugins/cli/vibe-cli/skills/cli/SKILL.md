@@ -76,6 +76,8 @@ popup, reverse-search matches and the queued prompts.
 | `Ctrl+G` | Edit the draft in `$VISUAL`, `$EDITOR` or `nano` |
 | `Ctrl+V`, `Alt+V`, `Ctrl+Alt+V` | Paste a clipboard image (on Windows and a local Linux desktop, `Ctrl+V` pastes the clipboard text when it holds text or no image; `Shift+Insert` too on Windows) |
 
+Typing `/` or `!` on an empty prompt or over a fully selected one opens command or shell mode; at the very first character of a written prompt it opens the mode and keeps the text, with the command popup filtered on the kept word as if typed in order, and anywhere else, after a whitespace included, it inserts the character literally. `Backspace` at the very start of a command or shell prompt leaves the mode, keeping the text.
+
 A paste longer than 1,000 characters or 10 lines collapses into a `[Pasted N characters]` placeholder; pasting the same text again before any other edit shows it in full. The model always receives the full text. A sent prompt keeps the placeholder in the conversation: clicking it shows that paste in full, leaving the prompt's other pastes collapsed, and clicking anywhere in the shown block collapses it back; hovering a placeholder or a shown block tints it. In navigation mode, `Space`/`Enter` on the prompt collapse all its pastes when one shows, else show them all. `Ctrl+O` leaves pastes as they are.
 
 Other keys in the main view:
@@ -99,7 +101,9 @@ Other keys in the main view:
 Vibe never updates silently. With `enable_update_checks = true` (default), it
 checks for a newer `mistral-vibe` daily and prompts on the next launch when
 one exists. uv tool installs ask `uv tool list --outdated`, so uv settings such
-as `exclude-newer` apply; other installs, and uv older than 0.10.10, poll PyPI. Accepting runs
+as `exclude-newer` apply; other installs, and uv older than 0.10.10, poll PyPI. A uv
+registry install on uv 0.10.10+ pre-runs the upgrade on a throwaway copy in the background
+(unless pinned or dismissed), leaving the installed tool untouched, so the real upgrade hits uv's cache. Accepting runs
 `uv tool upgrade mistral-vibe`, then `brew upgrade mistral-vibe` as a fallback,
 while the dialog shows the package manager's last few output lines (uv reports only its downloads
 before it finishes). On
@@ -161,8 +165,7 @@ Python versions the dependencies ship no wheels for yet, such as 3.15).
 Behind the `vibe_cli_oidc_migration_mode` (`"off" | "soft" | "forced"`, locally
 overridable with `VIBE_CLI_OIDC_MIGRATION_MODE`) and legacy
 `vibe_cli_oidc_migration` GrowthBook rollout flags (locally overridable with
-`VIBE_CLI_OIDC_MIGRATION_ENABLED=1` or `0`, unless CLI OIDC is disabled via
-`VIBE_CLI_OIDC_ENABLED=0`), interactive CLI users running a session with a
+`VIBE_CLI_OIDC_MIGRATION_ENABLED=1` or `0`), interactive CLI users running a session with a
 configured public Mistral SaaS provider holding a Vibe chat-plan API key
 (stored in the OS keyring or `~/.vibe/.env`, or exported in the shell as
 `MISTRAL_API_KEY` — not CI, not `vibe -p`, not `VIBE_AUTH_MECHANISM=api_key`,
@@ -246,8 +249,7 @@ To bring the prompt back before the 7-day cooldown expires, remove the
 
 Behind the `vibe_cli_oidc_recovery` GrowthBook rollout flag (default off,
 failing closed when unread; locally overridable with
-`VIBE_CLI_OIDC_RECOVERY_ENABLED=1` or `0`, while still requiring CLI OIDC
-enabled via `VIBE_CLI_OIDC_ENABLED != 0`), interactive CLI sessions on public
+`VIBE_CLI_OIDC_RECOVERY_ENABLED=1` or `0`), interactive CLI sessions on public
 Mistral SaaS offer an inline recovery prompt when authentication fails with
 HTTP 401:
 
@@ -340,11 +342,13 @@ mode, labelled `INSERT` on its bottom border with a bar caret; `Esc` enters Norm
 mode, unlabelled with a block caret.
 In Normal mode `Esc` interrupts a running turn and `Esc Esc` on an empty prompt
 opens rewind; it never clears the draft. Normal mode supports
-`h l w b e 0 ^ $ gg G j k`, `i a I A o O`, `x X r s S D C dd cc yy Y`, `d`/`c`/`y`
-with `w e b 0 ^ $` or a word object `iw aw iW aW` (any unbound key cancels a
-pending `d`/`c`/`y`/`g`/`r`), `y` copying to the kill buffer and clipboard, `p`/`P`
-to put the kill buffer after/before the caret (as whole lines after `dd`, `cc`,
-`yy`, `S` or a Visual Line command), `v`/`V` (Visual / Visual Line mode), `u` and
+`h l w b e 0 ^ $ gg G j k`, `f F t T` to a character on the line and `;`/`,` to
+repeat that search, `i a I A o O`, `x X r s S D C dd cc yy Y`, `d`/`c`/`y` with
+`h l w e b 0 ^ $ f F t T ; ,`, with `j k G gg` (whole lines) or a text object
+(any unbound key cancels a pending `d`/`c`/`y`/`g`/`r`/`f`), `y` copying to the
+kill buffer and clipboard, `p`/`P` to put the kill buffer after/before the caret
+(as whole lines after `dd`, `cc`, `yy`, `S`, an operator with `j k G gg` or a
+Visual Line command), `v`/`V` (Visual / Visual Line mode), `u` and
 `Ctrl+R` (redo, not history search), and `.` to repeat the last Normal-mode
 change, inserted and pasted text and Insert-mode deletions included; as in Vim,
 after an arrow key or a click in Insert mode `.` types only the text typed after
@@ -352,11 +356,15 @@ it, and any other key that is not typing (a selection, undo, `Ctrl+Y`, accepting
 a completion) ends what it types and drops an Insert count. A count before a command or
 its motion repeats it (`3w`, `2dd`, `d3w`, `3x`, `5rx`, `3p`, `2u`, `3ia`); a
 count on `.` replaces the change's own, and a count too large to apply (over
-1 MiB of text, or over 1,000 replayed keys) does nothing. `/` or `!` on an empty prompt opens that mode, and `←` opens the
-Sessions page (unless a count or a `d`/`c`/`y`/`g`/`r` operator is pending). Visual mode (`VISUAL` / `VISUAL LINE` on
+1 MiB of text, or over 1,000 replayed keys) does nothing. Text objects
+are words (`iw aw iW aW`), bracket blocks (`i( a(`, also `ib`/`ab` and `)`;
+`i[ a[`; `i{ a{`, also `iB`/`aB`; `i< a<`), quoted strings on the caret's line
+(`i"`, `a"`, `i'`, `a'`, ``i` ``, ``a` ``) and paragraphs (`ip ap`, as whole lines); a count reaches
+an outer block (`2di(`). `/` or `!` on an empty prompt opens that mode, and `←` opens the
+Sessions page (unless a count or a `d`/`c`/`y`/`g`/`r`/`f` command is pending). Visual mode (`VISUAL` / `VISUAL LINE` on
 the bottom border) supports the same motions and counts (`l` and `$` reach the line break)
-plus `o`/`O` to swap ends, `iw aw iW aW` to select a word or grow the selection by
-one, `d`/`x`/`Delete` to delete, `c`/`s` to change, `r<char>` to replace every
+plus `o`/`O` to swap ends, text objects to select a word, block, string or
+paragraph or grow the selection to the next one, `d`/`x`/`Delete` to delete, `c`/`s` to change, `r<char>` to replace every
 selected character, `y` to yank to the kill buffer and clipboard, `p`/`P` to
 replace the selection with the kill buffer (`p` keeps the replaced text, `P`
 keeps the kill buffer), and `Esc` / `v` / `V` to return to Normal mode.
@@ -377,6 +385,7 @@ on; `/raw` shows the TeX source.
 
 - **Copy shortcuts**: `Ctrl+Y` and `Ctrl+Shift+C` both copy the current selection to the clipboard. On macOS and Linux, with nothing selected, `Ctrl+Y` yanks (pastes back) the text the last `Ctrl+K`, `Ctrl+Shift+K`, `Ctrl+U`, `Ctrl+W`, `Alt+D` or word delete removed from the input box. Each kill replaces the previous one. When autocopy is enabled (default), releasing the mouse over a selection also copies automatically, as does a drag that ends without a release (the terminal losing focus, or a key other than `Esc`, which aborts the drag without copying). Each successful copy flashes a brief inline "Copied to clipboard" notice, on the blank row above the status row.
 - **Multi-click selection**: Double-click selects a word, triple-click selects the current paragraph; dragging extends the selection at the same granularity. Clicking a collapsible transcript entry (tool group, tool call, reasoning) toggles it on every click; drag to select its text. Any text on screen can be selected with a drag, links and buttons included (the input box's model and mode, the footer's working directory, rail chips), without clicking them: a button acts on release, only when nothing was selected. While a selection covers a link, a fold or a button, the pointer is the default arrow and the next click on it only clears the selection. The left outline of an expanded tool group or `Worked for` group folds that group, not the entry beside it, and the pointer turns into a hand over it.
+- **Table cells**: In a markdown table, a drag inside one cell selects text in that cell, and double- and triple-click select a word or the whole cell. Dragging into another cell selects the rectangle of whole cells between the two; its copy is tab-separated values, one line per row, ready to paste into a spreadsheet. The selection holds while the table scrolls out of view during the drag.
 - **Code link preview**: Resting the pointer on a transcript link to a local file (a path, `file://` or editor link such as `vscode://file/...:12`) for 300 ms opens a popup with the file's code around the linked lines, as it is on disk. The wheel and scrollbar scroll it, its code can be selected and copied without line numbers, and moving off the link, `Esc`, any other key or a click outside it closes it.
 - **Terminal-native selection**: `enable_mouse_capture = false` (or `VIBE_ENABLE_MOUSE_CAPTURE=false`) turns mouse capture off, so the terminal's own selection and copy work instead of in-app selection; depending on the terminal, some other mouse interactions such as clicks are disabled too. It applies live from `/config` or `/reload`. Inside a tmux session whose `mouse` option is off (the default before tmux 3.8), Vibe behaves as if this setting were `false`, re-reading the option at startup and when resuming from suspend or an external editor. At startup it also shows a warning explaining that the wheel then scrolls the terminal instead of the conversation (fix with `set -g mouse on` in `~/.tmux.conf`, or scroll with `Shift+Up/Down`); `Ctrl+X` then `h` removes it, with the Shift+Enter warning when both show, and stores the dismissal in `cache.toml` (`[tmux_mouse_hint]`), so it never shows again. The warning also goes away when tmux's `mouse` is found on after a suspend or the external editor, or when `enable_mouse_capture` is turned off. Native selection only covers the visible screen; `Shift+Up/Down` always scrolls the transcript. In some terminals the mouse wheel then sends Up/Down keys, which recall prompt history in the input box.
 - **Warnings**: Config issues, config validation warnings, and the warnings the
@@ -413,11 +422,11 @@ set -g set-titles-string '#T'
 ```
 vibe [PROMPT]                       # Start interactive session with optional prompt
 vibe -p TEXT / --prompt TEXT         # Programmatic mode using `default_agent` and `default_approval_policy`, one-shot, exit. Calls needing approval are denied, so an agent's `[tools.bash] allowlist` limits the shell to those commands
-vibe -p TEXT --auto-approve          # Programmatic mode with all tool calls approved
+vibe -p TEXT --auto-approve          # Programmatic mode with all tool calls approved, except those handing sudo a password
 vibe --agent NAME                   # Select the agent (falls back to `default_agent` config). A policy name still selects that approval policy
 vibe --approval-policy NAME         # Select the approval policy: ask, accept-edits, smart-approve, auto-approve (falls back to `default_approval_policy`, whatever the agent)
 vibe --smart-approve                # Same as --approval-policy smart-approve
-vibe --auto-approve / --yolo         # Approve all tool calls: a new or resumed session runs in the auto-approve policy, whatever its agent; a resumed session saves it in place of its previous policy
+vibe --auto-approve / --yolo         # Approve all tool calls, except those handing sudo a password: a new or resumed session runs in the auto-approve policy, whatever its agent; a resumed session saves it in place of its previous policy
 vibe --workdir DIR                  # Change working directory
 vibe --worktree NAME                # Create/reuse a git worktree under $VIBE_HOME/worktrees on branch NAME and run inside it. Auto-cleanup only for worktrees Vibe created this run and only after a session started; reused worktrees and attached (pre-existing) branches are kept unless confirmed. -p sessions keep worktrees. Ignored with --setup/--check-upgrade.
 vibe --worktree                     # Same, but Vibe picks an unused name from the prompt (a random slug when there is no prompt) on a vibe/<name> branch, and never reuses an existing worktree. The prompt must precede the flag or follow a `--`, since --worktree otherwise reads it as NAME.
@@ -529,11 +538,27 @@ A text run whose agent finishes without an answer says so on stderr.
   first model call that follows a compaction (until then the view says usage
   appears after the next response); a resumed session shows its total alone
   until its next model call.
+- `/scratchpad` - Open a panel listing the notes the agent saved in its
+  scratchpad (its per-session working files, which outlive summarization), each
+  with its line count. It reads them without a model call and adds nothing to
+  the conversation the model sees; it also works while a turn runs. `↑↓`/`jk`
+  (or the mouse) move through the list, `Enter` shows the highlighted note in
+  place (`↑↓`/`jk` scroll it, `PgUp`/`PgDn` page, `Home`/`End` jump, `Esc`
+  goes back to the list), `o` opens a read-only copy of the note in `$VISUAL`
+  or `$EDITOR` (kept until Vibe exits or the session changes, so an editor
+  that returns at once still reads it; nothing saved there reaches the
+  scratchpad), `r` reads the notes again, also from a note (the panel does not
+  follow new notes on its own) and `Esc` closes. Past 100,000 characters, the rest is left out:
+  a cut note is marked `partial` and the panel says how many notes it left
+  out. It shows the main session's notes, not a subagent's.
 - `/whoami` - Display the Mistral signed-in user, workspace, and plan
 - `/org`, `/workspace` - Switch the active Mistral organization and workspace in-session (when signed in with a Mistral account via OIDC). Opens a searchable split-pane picker; type to filter, arrows move, Right/Tab switches to workspaces, Enter switches and reloads session configuration, Esc goes back or cancels.
 - `/usage` - Open the usage view in place of the input box. Its Vibe plan part
   shows the plan, a gauge of the monthly allowance used, the reset date and
-  whether pay-as-you-go is on, re-read from the account when the view opens
+  whether pay-as-you-go is on; on a plan with a weekly limit, a gauge and
+  note for the week (its reset in UTC, or that it starts with the next
+  included usage), and once, on the month's note, when Vibe Code runs again
+  after a spent week. It is re-read from the account when the view opens
   (the footer's usage gauge refreshes with it, and the view follows the
   gauge's re-reads after turns; a failed re-read keeps the last reading). For API and Codestral keys, non-Mistral
   models, signed-out users, or members who cannot see the organization's
@@ -542,6 +567,7 @@ A text run whose agent finishes without an answer says so on stderr.
   cached share, cost), live. Clicking the footer's usage gauge opens or closes
   it, and so does `u` in navigation mode; `Esc` or `q` closes it. Works while
   a turn runs.
+- `/login` - Sign in (or re-authenticate / switch account) with your Mistral account via in-app OIDC (browser or device code) without leaving Vibe; automatically reloads session connectors upon completion
 - `/logout` - Sign out of Mistral Vibe and clear stored credentials (OIDC tokens, stored Mistral API key, auth mechanism, and cached account info)
 - `/copy` - Copy the last agent message to the clipboard
 - `/find [query]` - Search messages, tool calls and outputs in the current
@@ -742,7 +768,10 @@ A text run whose agent finishes without an answer says so on stderr.
     rail and the windows it opens take the box's place until you leave them:
     `Esc` or `Ctrl+C` comes back to the box. A key navigation mode does not use
     answers a question; over an approval such a key only leaves the rail.
-    The windows list the scheduled loops (the `/loop` manager), the subagents (`Enter` views one), the running
+    The windows list the scheduled loops (the `/loop` manager), the subagents (`Enter` views one, `s` stops the highlighted one, `a`
+    stops all running or waiting ones, even when only one runs; in a subagent's view, `Ctrl+C` interrupts that subagent as it
+    does the main turn (an approval or question over the view goes first, and once the stop is sent it arms the quit), `s` stops
+    the highlighted one, `a` stops all of them and `Esc` returns to the main conversation without stopping anything), the running
     background commands (`s` stops one; `Enter`, or a click on the highlighted one, shows its live
     output with a draggable scrollbar, where `/` jumps to a search's latest match (`n`/`N` move between matches), `s` stops it
     and `Esc` goes back to the list; stdout and stderr arrive merged, as the task runs in a terminal),
@@ -823,7 +852,8 @@ A text run whose agent finishes without an answer says so on stderr.
   runs, grouped by the file that declares them, in the order they run:
   each heading says where the file sits (Managed, Project, User, Project
   plugin, User plugin) and its path. The highlighted hook's details (event, command,
-  match, timeout, strict, description, file) show above the list. `n` adds a
+  match, timeout, strict, description, file) show above the list; when they do
+  not fit, the wheel and the scrollbar scroll them. `n` adds a
   hook (a form with `Save in`, `Name`, `Event`, `Match`, `Command`,
   `Timeout`, `Strict` and `Description`; `←→` change a choice, `Ctrl+J` or
   `Shift+Enter` add a line to the command or the description, and an empty
@@ -1050,17 +1080,18 @@ The input box's top border names the active model with its thinking level (`mist
 ## Input Queue
 
 Prompts submitted while the agent is running are accepted by the app server
-and merged into a single follow-up turn, so everything queued during one
-generation is delivered to the agent together (not one turn per prompt) once
-it finishes. Each queued prompt keeps its own message so it stays individually
-editable and removable. This includes plain prompts, `/skill ...`
+and sent one at a time: each queued prompt becomes its own turn once the
+previous one finishes, like in Vibe Desktop. Each queued prompt stays
+individually editable and removable. This includes plain prompts, `/skill ...`
 prompts, and prompts with `@` mentions. `!bash` and non-side-channel slash
 commands require an idle session and are rejected while busy
 with a notice above the input that stays until the next key. **Ctrl+C** removes the newest queued prompt (LIFO); **Esc**
 interrupts the active turn and pauses the remaining queue; pressing Enter
 (empty or not) on a paused queue resumes it. The queue's keys (`Enter steer`,
 `Ctrl+C cancel last queued message`) show on its `» Queued` header, which
-leaves the loading line to the interrupt hint and the status rail.
+leaves the loading line to the interrupt hint and the status rail. An empty
+Enter (or Ctrl+Enter) steers the oldest queued prompt into the running turn;
+the others stay queued.
 
 A prompt submitted while a `!` command runs is queued the same way: its turn
 starts once the command ends, so the agent sees the command's output, also when

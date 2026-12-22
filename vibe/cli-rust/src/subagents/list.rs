@@ -67,9 +67,7 @@ pub fn active_batch(
             batch.contains(&session.id)
                 // Only stopped children leave; failed and unknown ones stay listed.
                 || session.status != SessionStatus::Archived
-                // The viewed child stays listed whatever its status, so the
-                // read-only notice survives the child being killed, even once
-                // it left the batch.
+                // The viewed child stays listed whatever its status, even killed and out of its batch.
                 || selected_session_id == Some(session.id.as_str())
         })
         .cloned()
@@ -190,7 +188,7 @@ pub fn show_main_chat(app: &mut App, focus_input_requested: bool) {
     restore_scroll(app, None);
 }
 
-/// Open a child's read-only view.
+/// Open a child's view.
 pub fn show_subagent_chat(app: &mut App, session_id: &str) {
     if !app.subagents.status_list_enabled {
         return;
@@ -233,6 +231,12 @@ pub fn focus_first(app: &mut App) -> bool {
 /// A list row was selected: view that child, or go back to Main.
 pub fn select(app: &mut App, session_id: Option<String>) {
     if session_id == app.subagents.viewed_subagent_id {
+        // Main from the main conversation closes the list back to the input, as picking another row does;
+        // a child view keeps its list, which only Esc leaves.
+        if session_id.is_none() {
+            crate::rail::leave(app);
+            leave_list(app);
+        }
         return;
     }
     match session_id {

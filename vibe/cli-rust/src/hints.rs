@@ -81,6 +81,8 @@ pub mod action {
     pub const VIEW: &str = "view";
     pub const RELOAD: &str = "reload";
     pub const REFRESH: &str = "refresh";
+    pub const OPEN_IN_EDITOR: &str = "open in editor";
+    pub const PAGE: &str = "page";
     pub const RETRY: &str = "retry";
     pub const DELETE: &str = "delete";
     pub const RUN_NOW: &str = "run now";
@@ -112,6 +114,7 @@ pub mod action {
     pub const STEER: &str = "steer";
     pub const SEND: &str = "send";
     pub const STOP: &str = "stop";
+    pub const STOP_ALL: &str = "stop all";
     pub const EXPAND: &str = "expand";
     pub const NEXT_PREVIOUS: &str = "next/previous";
     pub const KEEP: &str = "keep";

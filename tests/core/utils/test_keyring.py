@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+import configparser
+import errno
 import subprocess
 import sys
 from threading import Event, Thread
@@ -14,10 +16,16 @@ import keyring.backends.fail
 import keyring.backends.macOS
 import keyring.backends.null
 from keyring.backends.SecretService import Keyring as SecretServiceKeyring
-from keyring.errors import KeyringError, NoKeyringError, PasswordDeleteError
+from keyring.errors import (
+    KeyringError,
+    KeyringLocked,
+    NoKeyringError,
+    PasswordDeleteError,
+)
 import pytest
 
 from tests.stubs.fake_keyring import FakeWindowsCredentialError, FakeWindowsKeyring
+from vibe.utils.api_keys import keyring_read_problem, resolve_api_key
 import vibe.utils.keyring as keyring_utils
 from vibe.utils.keyring import (
     KeyringSecretTooLargeError,
@@ -1216,6 +1224,10 @@ class _FakeItemNotFoundError(_FakeSecretStorageError):
     pass
 
 
+class _FakeLockedError(_FakeSecretStorageError):
+    pass
+
+
 class _FakeDBusError(Exception):
     pass
 
@@ -1240,6 +1252,7 @@ class _FakeCollection:
 class _FakeSecretStorage(types.ModuleType):
     SecretStorageException = _FakeSecretStorageError
     ItemNotFoundException = _FakeItemNotFoundError
+    LockedException = _FakeLockedError
 
     def __init__(self, found: _Found, collection: _CollectionState) -> None:
         super().__init__("secretstorage")
@@ -1283,6 +1296,7 @@ class _RecordingSecretServiceKeyring(SecretServiceKeyring):
         self.preferred_collection = preferred_collection
         self.reads: list[tuple[str, str]] = []
         self.writes: list[tuple[str, str, str]] = []
+        self.deletes: list[tuple[str, str]] = []
 
     def get_password(self, service: str, username: str) -> str | None:
         self.reads.append((service, username))
@@ -1292,7 +1306,7 @@ class _RecordingSecretServiceKeyring(SecretServiceKeyring):
         self.writes.append((service, username, password))
 
     def delete_password(self, service: str, username: str) -> None:
-        pass
+        self.deletes.append((service, username))
 
 
 def _install_linux_secret_service(
@@ -1422,6 +1436,177 @@ def test_linux_read_treats_an_unloadable_keyring_backend_as_no_keyring(
     assert get_api_key_from_keyring("MISTRAL_API_KEY") is None
 
 
+@pytest.mark.parametrize(
+    "operation", ["get", "set", "delete"], ids=["get", "set", "delete"]
+)
+@pytest.mark.parametrize(
+    ("error", "expected_type"),
+    [
+        (_FakeItemNotFoundError("Item does not exist!"), KeyringError),
+        (_FakeSecretStorageError("Secret Service failure"), KeyringError),
+        (_FakeLockedError("Collection is locked"), KeyringLocked),
+        (_FakeDBusError("org.freedesktop.DBus.Error.ServiceUnknown"), KeyringError),
+        (PermissionError(13, "Permission denied", "keyringrc.cfg"), KeyringError),
+        (TimeoutError("D-Bus reply timed out"), KeyringError),
+        (
+            UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte"),
+            KeyringError,
+        ),
+    ],
+    ids=[
+        "item_not_found",
+        "secret_storage_error",
+        "locked_exception",
+        "dbus_error",
+        "permission_error",
+        "timeout_error",
+        "unicode_decode_error",
+    ],
+)
+def test_linux_secret_service_and_os_errors_are_normalized_to_keyring_error(
+    monkeypatch: pytest.MonkeyPatch,
+    operation: Literal["get", "set", "delete"],
+    error: Exception,
+    expected_type: type[KeyringError],
+) -> None:
+    backend = _RecordingSecretServiceKeyring(stored=None)
+    _install_linux_secret_service(monkeypatch, backend, collection="unlocked")
+
+    def _boom(*_args: object) -> NoReturn:
+        raise error
+
+    method = {"get": "get_password", "set": "set_password", "delete": "delete_password"}
+    monkeypatch.setattr(backend, method[operation], _boom)
+
+    with pytest.raises(expected_type) as exc_info:
+        if operation == "get":
+            keyring_utils.read_keyring_secret(_CURRENT_SERVICE, "MISTRAL_API_KEY")
+        elif operation == "set":
+            keyring_utils.write_keyring_secret(
+                _CURRENT_SERVICE, "MISTRAL_API_KEY", "sk-secret"
+            )
+        else:
+            keyring_utils.delete_keyring_secret(_CURRENT_SERVICE, "MISTRAL_API_KEY")
+    if isinstance(error, keyring_utils.KEYRING_CONFIG_ERRORS):
+        assert exc_info.value.__cause__ is None
+        if isinstance(error, OSError):
+            assert keyring_utils.classify_keyring_error(exc_info.value) == "os_error"
+    else:
+        assert exc_info.value.__cause__ is error
+
+
+def test_linux_error_normalization_resolves_secretstorage_exceptions_submodule_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``secretstorage.exceptions`` in ``sys.modules`` without ``secretstorage``
+    binding ``.exceptions`` must still normalize ``LockedException`` to
+    ``KeyringLocked`` and other ``SecretStorageException`` subclasses to
+    ``KeyringError``.
+    """
+    monkeypatch.delitem(sys.modules, "secretstorage", raising=False)
+    fake_exc_mod = types.ModuleType("secretstorage.exceptions")
+    fake_exc_mod.SecretStorageException = _FakeSecretStorageError  # type: ignore[attr-defined]
+    fake_exc_mod.LockedException = _FakeLockedError  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "secretstorage.exceptions", fake_exc_mod)
+
+    def _raise_locked(*_args: object) -> NoReturn:
+        raise _FakeLockedError("locked")
+
+    monkeypatch.setattr(keyring, "set_password", _raise_locked)
+    with pytest.raises(KeyringLocked):
+        keyring_utils.write_keyring_secret(_CURRENT_SERVICE, "MISTRAL_API_KEY", "sk")
+
+    def _raise_missing(*_args: object) -> NoReturn:
+        raise _FakeItemNotFoundError("Item does not exist!")
+
+    monkeypatch.setattr(keyring, "set_password", _raise_missing)
+    with pytest.raises(KeyringError) as exc_info:
+        keyring_utils.write_keyring_secret(_CURRENT_SERVICE, "MISTRAL_API_KEY", "sk")
+    assert type(exc_info.value) is KeyringError
+
+
+def test_linux_secret_service_delete_skips_prompt_when_collection_missing_and_fails_closed_when_locked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backend = _RecordingSecretServiceKeyring(stored=None)
+    _install_linux_secret_service(monkeypatch, backend, collection="missing")
+    with pytest.raises(PasswordDeleteError):
+        keyring_utils.delete_keyring_secret(_CURRENT_SERVICE, "MISTRAL_API_KEY")
+
+    _install_linux_secret_service(monkeypatch, backend, collection="locked")
+    with pytest.raises(KeyringLocked):
+        keyring_utils.delete_keyring_secret(_CURRENT_SERVICE, "MISTRAL_API_KEY")
+
+
+def test_linux_secret_service_delete_api_key_legacy_succeeds_despite_locked_miss_on_current_service(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backend = _RecordingSecretServiceKeyring(stored=None)
+    _install_linux_secret_service(
+        monkeypatch,
+        backend,
+        collection="locked",
+        found={_RELEASED_LEGACY_SERVICE: [object()]},
+    )
+
+    delete_api_key_from_keyring("MISTRAL_API_KEY")
+    assert backend.deletes == [(_RELEASED_LEGACY_SERVICE, "MISTRAL_API_KEY")]
+
+    # When neither service is visible in a locked collection, deletion still fails closed.
+    backend_empty = _RecordingSecretServiceKeyring(stored=None)
+    _install_linux_secret_service(
+        monkeypatch, backend_empty, collection="locked", found=[]
+    )
+    with pytest.raises(KeyringLocked):
+        delete_api_key_from_keyring("MISTRAL_API_KEY")
+    assert backend_empty.deletes == []
+
+
+def test_linux_get_api_key_degrades_cleanly_on_secret_service_item_not_found(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backend = _RecordingSecretServiceKeyring(stored=None)
+    _install_linux_secret_service(monkeypatch, backend, collection="unlocked")
+
+    def _boom(service: str, username: str) -> NoReturn:
+        raise _FakeItemNotFoundError("Item does not exist!")
+
+    monkeypatch.setattr(backend, "get_password", _boom)
+
+    assert get_api_key_from_keyring("MISTRAL_API_KEY") is None
+    failure = keyring_read_failure("MISTRAL_API_KEY")
+    assert failure is not None
+    assert "Item does not exist!" in failure
+
+
+def test_linux_error_normalization_does_not_import_secretstorage_jeepney_or_configparser(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delitem(sys.modules, "secretstorage", raising=False)
+    monkeypatch.delitem(sys.modules, "secretstorage.exceptions", raising=False)
+    monkeypatch.delitem(sys.modules, "jeepney", raising=False)
+    monkeypatch.delitem(sys.modules, "jeepney.wrappers", raising=False)
+    monkeypatch.delitem(sys.modules, "jeepney.auth", raising=False)
+    monkeypatch.delitem(sys.modules, "configparser", raising=False)
+
+    def _fail(*_args: object) -> NoReturn:
+        raise RuntimeError("unrelated error")
+
+    monkeypatch.setattr(keyring, "set_password", _fail)
+    with pytest.raises(RuntimeError, match="unrelated error"):
+        set_api_key_in_keyring("MISTRAL_API_KEY", "sk-secret")
+
+    assert "secretstorage" not in sys.modules
+    assert "jeepney" not in sys.modules
+    assert "configparser" not in sys.modules
+    assert (
+        keyring_utils.classify_keyring_error(KeyringError("plain")) == "keyring_error"
+    )
+    assert keyring_utils.classify_keyring_error(OSError("socket")) == "os_error"
+    assert "secretstorage" not in sys.modules
+    assert "jeepney" not in sys.modules
+
+
 # Taken at import, before the autouse fixture pins it to False for each test.
 _real_should_use_macos_security = keyring_utils._should_use_macos_security
 
@@ -1494,3 +1679,324 @@ def test_macos_installed_backend_keeps_every_operation_off_the_real_keychain(
 
     assert fake.store == {}
     assert (_CURRENT_SERVICE, "MISTRAL_API_KEY") in fake.reads
+
+
+@pytest.mark.parametrize(
+    ("error", "expected_category"),
+    [
+        (
+            PermissionError(
+                errno.EACCES,
+                "Permission denied",
+                "/home/user/.config/python_keyring/keyringrc.cfg",
+            ),
+            "os_error",
+        ),
+        (
+            configparser.MissingSectionHeaderError("keyringrc.cfg", 1, "garbage"),
+            "keyring_error",
+        ),
+        (
+            UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte"),
+            "keyring_error",
+        ),
+    ],
+    ids=["permission_error", "configparser_error", "unicode_decode_error"],
+)
+def test_keyringrc_config_error_during_backend_load_degrades_reads_writes_and_fails_closed_on_delete(
+    monkeypatch: pytest.MonkeyPatch, error: Exception, expected_category: str
+) -> None:
+    def _fail_get_keyring() -> NoReturn:
+        raise error
+
+    monkeypatch.delenv("MISTRAL_API_KEY", raising=False)
+    monkeypatch.setattr(keyring, "get_keyring", _fail_get_keyring)
+
+    for call in (
+        lambda: keyring_utils._get_password(_CURRENT_SERVICE, "MISTRAL_API_KEY"),
+        lambda: keyring_utils._set_password(
+            _CURRENT_SERVICE, "MISTRAL_API_KEY", "secret"
+        ),
+    ):
+        with pytest.raises(NoKeyringError) as exc_info:
+            call()
+        assert exc_info.value.__cause__ is None
+        assert "keyringrc.cfg" not in str(exc_info.value)
+        assert "Permission denied" not in str(exc_info.value)
+        assert "garbage" not in str(exc_info.value)
+
+    assert get_api_key_from_keyring("MISTRAL_API_KEY") is None
+    assert keyring_read_failure("MISTRAL_API_KEY") is None
+    assert probe_api_key_from_keyring("MISTRAL_API_KEY") is None
+    assert keyring_has_api_key("MISTRAL_API_KEY") is False
+    assert resolve_api_key("MISTRAL_API_KEY", allow_oidc=False) is None
+    assert keyring_read_problem("MISTRAL_API_KEY") is None
+
+    with pytest.raises(NoKeyringError):
+        set_api_key_in_keyring("MISTRAL_API_KEY", "secret")
+
+    # Deletes must fail closed as a sanitized KeyringError (not NoKeyringError)
+    # so sign-out never mistakes a broken keyringrc.cfg for an absent backend.
+    for delete_call in (
+        lambda: keyring_utils._delete_password(_CURRENT_SERVICE, "MISTRAL_API_KEY"),
+        lambda: keyring_utils.delete_keyring_secret(
+            _CURRENT_SERVICE, "MISTRAL_API_KEY"
+        ),
+        lambda: delete_api_key_from_keyring("MISTRAL_API_KEY"),
+    ):
+        with pytest.raises(KeyringError) as del_exc:
+            delete_call()
+        assert not isinstance(del_exc.value, NoKeyringError)
+        assert del_exc.value.__cause__ is None
+        assert "keyringrc.cfg" not in str(del_exc.value)
+        assert "Permission denied" not in str(del_exc.value)
+        assert "garbage" not in str(del_exc.value)
+        assert keyring_utils.classify_keyring_error(del_exc.value) == expected_category
+
+
+@pytest.mark.parametrize(
+    ("backend", "load_error"),
+    [
+        (keyring.backends.null.Keyring(), None),
+        (keyring.backends.fail.Keyring(), None),
+        (None, NoKeyringError("no recommended backend")),
+        (None, ImportError("missing optional backend")),
+    ],
+    ids=["null_backend", "fail_backend", "no_keyring_error", "import_error"],
+)
+def test_delete_raises_no_keyring_error_when_backend_is_missing_or_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+    backend: KeyringBackend | None,
+    load_error: Exception | None,
+) -> None:
+    monkeypatch.setattr(keyring_utils, "_should_use_macos_security", lambda: False)
+    if backend is not None:
+        keyring.set_keyring(backend)
+    else:
+        assert load_error is not None
+
+        def _fail_get_keyring() -> NoReturn:
+            raise load_error
+
+        monkeypatch.setattr(keyring, "get_keyring", _fail_get_keyring)
+
+    with pytest.raises(NoKeyringError):
+        keyring_utils.delete_keyring_secret(_CURRENT_SERVICE, "MISTRAL_API_KEY")
+    with pytest.raises(NoKeyringError):
+        delete_api_key_from_keyring("MISTRAL_API_KEY")
+
+
+def test_delete_invokes_patched_delete_password_when_default_backend_is_fail_keyring(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On headless Linux hosts where ``keyring.get_keyring()`` returns
+    ``fail.Keyring``, ``_delete_password`` must still delegate to
+    ``keyring.delete_password`` instead of short-circuiting before it.
+    """
+    monkeypatch.setattr(keyring_utils, "_should_use_macos_security", lambda: False)
+    keyring.set_keyring(keyring.backends.fail.Keyring())
+    deleted: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        keyring,
+        "delete_password",
+        lambda service, username: deleted.append((service, username)),
+    )
+
+    keyring_utils.delete_keyring_secret(_CURRENT_SERVICE, "MISTRAL_API_KEY")
+    assert deleted == [(_CURRENT_SERVICE, "MISTRAL_API_KEY")]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        PermissionError(
+            errno.EACCES,
+            "Permission denied",
+            "/home/user/.local/share/python_keyring/keyring_pass.cfg",
+        ),
+        configparser.MissingSectionHeaderError(
+            "/home/user/.local/share/python_keyring/keyring_pass.cfg",
+            1,
+            "top-secret-token-value",
+        ),
+        UnicodeDecodeError(
+            "utf-8", b"\xfftop-secret-token-value", 0, 1, "invalid start byte"
+        ),
+    ],
+    ids=["permission_error", "configparser_error", "unicode_decode_error"],
+)
+def test_backend_io_and_parse_errors_become_sanitized_keyring_error(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    def _fail(*_args: str) -> NoReturn:
+        raise error
+
+    monkeypatch.delenv("MISTRAL_API_KEY", raising=False)
+    monkeypatch.setattr(keyring, "get_password", _fail)
+    monkeypatch.setattr(keyring, "set_password", _fail)
+    monkeypatch.setattr(keyring, "delete_password", _fail)
+
+    with pytest.raises(KeyringError) as get_exc:
+        keyring_utils._get_password(_CURRENT_SERVICE, "MISTRAL_API_KEY")
+    assert not isinstance(get_exc.value, NoKeyringError)
+    assert get_exc.value.__cause__ is None
+    assert "keyring_pass.cfg" not in str(get_exc.value)
+    assert "Permission denied" not in str(get_exc.value)
+    assert "top-secret-token-value" not in str(get_exc.value)
+
+    assert resolve_api_key("MISTRAL_API_KEY", allow_oidc=False) is None
+    problem = keyring_read_problem("MISTRAL_API_KEY")
+    assert problem == "Can't get password from system keyring"
+    assert keyring_read_failure("MISTRAL_API_KEY") == problem
+
+    with pytest.raises(KeyringError) as set_exc:
+        set_api_key_in_keyring("MISTRAL_API_KEY", "secret")
+    assert not isinstance(set_exc.value, NoKeyringError)
+    assert set_exc.value.__cause__ is None
+    assert "keyring_pass.cfg" not in str(set_exc.value)
+    assert "top-secret-token-value" not in str(set_exc.value)
+
+    with pytest.raises(KeyringError) as del_exc:
+        delete_api_key_from_keyring("MISTRAL_API_KEY")
+    assert not isinstance(del_exc.value, NoKeyringError)
+    assert del_exc.value.__cause__ is None
+    assert "keyring_pass.cfg" not in str(del_exc.value)
+    assert "top-secret-token-value" not in str(del_exc.value)
+
+
+def test_windows_credential_error_precedes_os_error_normalization(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _WindowsOSError(OSError):
+        def __init__(self, winerror: int, funcname: str, strerror: str) -> None:
+            super().__init__(winerror, strerror)
+            self.winerror = winerror
+            self.funcname = funcname
+
+    backend = FakeWindowsKeyring()
+    keyring.set_keyring(backend)
+
+    def _fail_write(service: str, username: str, password: str) -> NoReturn:
+        raise _WindowsOSError(1783, "CredWrite", "The stub received bad data.")
+
+    def _fail_read(service: str, username: str) -> NoReturn:
+        raise _WindowsOSError(1312, "CredRead", "No logon session.")
+
+    monkeypatch.setattr(backend, "set_password", _fail_write)
+    monkeypatch.setattr(backend, "get_password", _fail_read)
+
+    with pytest.raises(KeyringSecretTooLargeError, match="1783"):
+        set_api_key_in_keyring("CUSTOM_API_KEY", "secret")
+    with pytest.raises(KeyringError, match="No logon session") as read_exc:
+        keyring_utils.read_keyring_secret(_CURRENT_SERVICE, "CUSTOM_API_KEY")
+    assert not isinstance(read_exc.value, KeyringSecretTooLargeError)
+
+
+def test_keyring_locked_and_password_delete_error_propagate_unchanged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _locked(*_args: str) -> NoReturn:
+        raise KeyringLocked("locked")
+
+    monkeypatch.setattr(keyring, "get_password", _locked)
+    monkeypatch.setattr(keyring, "set_password", _locked)
+    monkeypatch.setattr(keyring, "delete_password", _locked)
+
+    with pytest.raises(KeyringLocked):
+        keyring_utils._get_password(_CURRENT_SERVICE, "CUSTOM_API_KEY")
+    with pytest.raises(KeyringLocked):
+        keyring_utils._set_password(_CURRENT_SERVICE, "CUSTOM_API_KEY", "secret")
+    with pytest.raises(KeyringLocked):
+        keyring_utils._delete_password(_CURRENT_SERVICE, "CUSTOM_API_KEY")
+
+    def _missing(*_args: str) -> NoReturn:
+        raise PasswordDeleteError("missing")
+
+    monkeypatch.setattr(keyring, "delete_password", _missing)
+    with pytest.raises(PasswordDeleteError):
+        keyring_utils._delete_password(_CURRENT_SERVICE, "CUSTOM_API_KEY")
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (None, False),
+        ("", False),
+        ("0", False),
+        ("false", False),
+        ("1", True),
+        ("true", True),
+        ("YES", True),
+        (" on ", True),
+    ],
+)
+def test_is_keyring_sign_out_skipped_parses_env_var(
+    monkeypatch: pytest.MonkeyPatch, raw: str | None, expected: bool
+) -> None:
+    if raw is None:
+        monkeypatch.delenv(keyring_utils.SKIP_KEYRING_SIGN_OUT_ENV_VAR, raising=False)
+    else:
+        monkeypatch.setenv(keyring_utils.SKIP_KEYRING_SIGN_OUT_ENV_VAR, raw)
+    assert keyring_utils.is_keyring_sign_out_skipped() is expected
+
+
+def test_is_keyring_sign_out_skipped_uses_session_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from vibe.utils.session_environment import (
+        SessionEnvironment,
+        using_session_environment,
+    )
+
+    monkeypatch.delenv(keyring_utils.SKIP_KEYRING_SIGN_OUT_ENV_VAR, raising=False)
+    with using_session_environment(
+        SessionEnvironment.from_client({
+            keyring_utils.SKIP_KEYRING_SIGN_OUT_ENV_VAR: "1"
+        })
+    ):
+        assert keyring_utils.is_keyring_sign_out_skipped() is True
+
+    monkeypatch.setenv(keyring_utils.SKIP_KEYRING_SIGN_OUT_ENV_VAR, "1")
+    with using_session_environment(SessionEnvironment.from_client({})):
+        assert keyring_utils.is_keyring_sign_out_skipped() is False
+
+
+@pytest.mark.parametrize(
+    ("platform", "windows", "legacy", "expected"),
+    [
+        ("darwin", False, (), "Keychain Access (ai.mistral.vibe.oidc)"),
+        ("darwin", False, ("vibe",), "Keychain Access (ai.mistral.vibe / legacy vibe)"),
+        ("win32", True, (), "Credential Manager (ai.mistral.vibe.oidc)"),
+        (
+            "linux",
+            False,
+            (),
+            "Seahorse or `secret-tool clear service ai.mistral.vibe.oidc`",
+        ),
+        (
+            "linux",
+            False,
+            ("vibe",),
+            "Seahorse or `secret-tool clear service ai.mistral.vibe` or "
+            "`secret-tool clear service vibe`",
+        ),
+        (
+            "freebsd",
+            False,
+            (),
+            "Keychain Access (ai.mistral.vibe.oidc on macOS), "
+            "Credential Manager (ai.mistral.vibe.oidc on Windows), or "
+            "Seahorse / `secret-tool clear service ai.mistral.vibe.oidc` (Linux)",
+        ),
+    ],
+)
+def test_format_keyring_manual_delete_hint(
+    platform: str, windows: bool, legacy: tuple[str, ...], expected: str
+) -> None:
+    service = "ai.mistral.vibe" if legacy else "ai.mistral.vibe.oidc"
+    assert (
+        keyring_utils.format_keyring_manual_delete_hint(
+            service, legacy_services=legacy, platform=platform, windows=windows
+        )
+        == expected
+    )

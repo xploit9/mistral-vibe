@@ -94,11 +94,7 @@ from vibe.app_server._history_pages import (
     resolve_cursor,
 )
 from vibe.app_server._loop_prompt import SCHEDULED_LOOP_DISPLAY_BLOCK
-from vibe.app_server._provided_tools import (
-    USER_QUESTION,
-    VIBE_SMART_APPROVE_EXCLUDED_MODES,
-    VIBE_TOOL_GROUP,
-)
+from vibe.app_server._provided_tools import USER_QUESTION, VIBE_TOOL_GROUP
 from vibe.app_server._session_api_commands import (
     SessionApiCommands,
     SessionEventGapError,
@@ -2055,6 +2051,7 @@ class SessionApiPath:  # noqa: PLR0904 - every Session API operation of the adap
                 baseline = await self._read(adapter.session_id, HISTORY_PAGE_WINDOW)
                 visible = await self._compact_baseline(baseline)
                 hold = self._hold = _CompactionHold(baseline, visible)
+                self._wake_stream_waiters()
                 # A read already waiting when the hold went up now sees this
                 # same view. Its own bookmark may be held, or gone for good.
                 self._resolve_reads(list(self._pending_reads), visible)
@@ -2163,7 +2160,13 @@ class SessionApiPath:  # noqa: PLR0904 - every Session API operation of the adap
                 # updates: it all goes out ahead of it.
                 await adapter._flush_queued_host_events()
                 await self._flush_subscribers()
-                return hold.prepared if include_state else None
+                if not include_state:
+                    return None
+                # The live state holds every entry since the Session opened;
+                # the reply carries one window of it, as a read does.
+                state = await self._state_from_read(settled)
+                window = self._read_response(state, settled[0]).state
+                return _from_window_start(hold.prepared, window)
         if not include_state:
             return None
         state = await self._state_from_read(settled)
@@ -2541,33 +2544,26 @@ class SessionApiPath:  # noqa: PLR0904 - every Session API operation of the adap
                         # A declared subagent's calls follow its profile's
                         # rules within the root's, as a local child's do, as
                         # of the last agents rescan. ``"always"`` client tools
-                        # are pinned to ``"allow"``, while origin-scoped client
-                        # tools and Smart-Approve-excluded Vibe tools
-                        # (``web_search``, ``web_fetch``) are pinned to
-                        # ``"ask"``; tool-scoped ``"ask"`` client tools and all
-                        # other app-server tools are omitted so they take
-                        # ``provided_default``.
+                        # are pinned to ``"allow"`` and origin-scoped client
+                        # tools to ``"ask"``; tool-scoped ``"ask"`` client tools
+                        # are omitted so they take ``provided_default``. Vibe's
+                        # own tools are pinned to ``"ask"``, as the local
+                        # runtime declares them: the resolver decides each,
+                        # then the user, never Smart Approve.
                         profile_resolver=profile_resolver,
                         builtin_modes=lambda: cast(
                             Mapping[str, ToolMode], adapter._adapter_config.tool_modes
                         ),
                         provided_modes=lambda: {
                             **adapter._context.client_tools.pinned_modes(),
-                            VIBE_TOOL_GROUP: cast(
-                                Mapping[str, ToolMode],
-                                VIBE_SMART_APPROVE_EXCLUDED_MODES,
-                            ),
+                            VIBE_TOOL_GROUP: "ask",
                         },
                         provided_default=lambda: (
                             adapter._adapter_config.provided_tool_mode
                         ),
                         roots=self._approval_roots,
                         remembered_approvals=lambda: adapter._remembered_approvals,
-                        workspace=lambda: (
-                            slot.workspace
-                            if (slot := adapter._context.workspace) is not None
-                            else None
-                        ),
+                        workspace=lambda: adapter._session.workspace,
                     ),
                     prompts=self._approvals,
                     mode=SessionMode(
@@ -2616,11 +2612,7 @@ class SessionApiPath:  # noqa: PLR0904 - every Session API operation of the adap
 
     def _approval_roots(self) -> tuple[tuple[str, ...], tuple[str, ...]]:
         context = self._adapter._context
-        writable = (
-            tuple(str(root) for root in context.workspace.workspace.roots)
-            if context.workspace is not None
-            else ()
-        )
+        writable = tuple(str(root) for root in self._adapter._session.workspace.roots)
         return (
             writable,
             tuple(str(root) for root in context.harness_files.project_roots),
@@ -2888,6 +2880,60 @@ class SessionApiPath:  # noqa: PLR0904 - every Session API operation of the adap
                     self._fan_out(events)
         if not self._closed:
             await self._adapter._drain_pending_shell_effects()
+
+    async def catch_up_child(self, child_id: str) -> None:
+        """Let the follower publish through the child's current read bookmark.
+
+        Do not install the Runtime snapshot: the child's numbered events must
+        continue from the same state the public read returns.
+        """
+        streams = self._streams
+        if (
+            streams is None
+            or not streams.is_following(child_id)
+            or self._holds_stream()
+        ):
+            return
+
+        async def wait_for_change() -> None:
+            if streams is self._streams and not self._holds_stream():
+                await self._wait_stream_change()
+
+        try:
+            # A replaced or fallen-behind follower may never see this opaque ID.
+            # Keep the last coherent projection if catch-up is unavailable.
+            async with asyncio.timeout(_DRAIN_TIMEOUT_SECONDS):
+                try:
+                    _, extensions = await self.commands.transport.read_with_extensions(
+                        ApiSessionReadParams(session_id=child_id)
+                    )
+                except Exception:
+                    logger.debug(
+                        "Could not read subagent Session %s's bookmark",
+                        child_id,
+                        exc_info=True,
+                    )
+                    return
+                bookmark = extensions.last_event_id
+                while (
+                    bookmark
+                    and streams is self._streams
+                    and streams.is_following(child_id)
+                    and not self._holds_stream()
+                    and not streams.is_observed(child_id, bookmark)
+                ):
+                    async with asyncio.TaskGroup() as group:
+                        observed = group.create_task(
+                            streams.wait_observed(child_id, bookmark)
+                        )
+                        changed = group.create_task(wait_for_change())
+                        _, pending = await asyncio.wait(
+                            (observed, changed), return_when=asyncio.FIRST_COMPLETED
+                        )
+                        for task in pending:
+                            task.cancel()
+        except TimeoutError:
+            return
 
     async def read_child(self, child_id: str, limit: int) -> SessionReadResponse:
         """Serve an on-demand read for an unfollowed subagent without pinning a stream."""
@@ -5537,6 +5583,24 @@ def _with_older_history(
             )
     # The live window already reaches further back than the wide read.
     return live
+
+
+def _from_window_start(
+    live: PublicSessionState, window: PublicSessionState
+) -> PublicSessionState:
+    """``live`` from ``window``'s first entry on, with its older-history cursor."""
+    if not window.history:
+        return live
+    start = window.history[0].id
+    for index, entry in enumerate(live.history or []):
+        if entry.id == start:
+            return live.model_copy(
+                update={
+                    "history": (live.history or [])[index:],
+                    "history_before_cursor": window.history_before_cursor,
+                }
+            )
+    return _with_older_history(live, window)
 
 
 def _split_before(

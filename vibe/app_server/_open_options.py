@@ -22,6 +22,7 @@ from pathlib import Path
 
 from pydantic import JsonValue, ValidationError
 
+from vibe.app_server._runtime_host_port import TARGET_JOURNAL
 from vibe.app_server._worktree_session import overlaps, worktree_source_checkout
 from vibe.app_server.protocol import SessionOptions
 from vibe.core.trusted_folders import TrustedFoldersManager
@@ -46,6 +47,10 @@ _KEPT_FIELDS = frozenset({
     "todo_plan",
 })
 
+_DEFAULT_KEPT = SessionOptions().model_dump(
+    mode="json", include=set(_KEPT_FIELDS), by_alias=False
+)
+
 
 def save_open_options(
     session_dir: Path, owner: JsonValue, options: SessionOptions
@@ -56,14 +61,19 @@ def save_open_options(
     if owner is None:
         return
     kept = options.model_dump(mode="json", include=set(_KEPT_FIELDS), by_alias=False)
-    body: dict[str, JsonValue] = {"owner": owner, "options": kept}
-    granted = options.cwd or options.workdir
-    if granted is not None and (resolved := _resolved(granted)) is not None:
-        body["cwd"] = str(resolved)
-    payload = json.dumps(body, sort_keys=True).encode()
     target = session_dir / _FILE_NAME
     try:
-        if not (session_dir / "CURRENT").is_file() or _holds(target, payload):
+        stored = (session_dir / "CURRENT").is_file() or (
+            session_dir / TARGET_JOURNAL
+        ).is_file()
+        if not stored or (kept == _DEFAULT_KEPT and not target.exists()):
+            return
+        body: dict[str, JsonValue] = {"owner": owner, "options": kept}
+        granted = options.cwd or options.workdir
+        if granted is not None and (resolved := _resolved(granted)) is not None:
+            body["cwd"] = str(resolved)
+        payload = json.dumps(body, sort_keys=True).encode()
+        if _holds(target, payload):
             return
         atomic_write_bytes(target, payload)
     except OSError:
@@ -134,13 +144,16 @@ def admissible_open_options(
     trust_store: TrustedFoldersManager,
     *,
     checkouts: Iterable[str] = (),
+    withdrawn: Iterable[str] = (),
 ) -> SessionOptions:
     """``options`` as still safe to open with. Folders gone or unreadable
-    since are dropped, as are folders inside or around ``checkouts``. Trust
-    and ``access_roots`` are kept only while ``cwd`` stays in the folder or
+    since are dropped, as are folders inside or around ``checkouts``, and
+    folders that are or hold one the client ``withdrawn``. Trust and
+    ``access_roots`` are kept only while ``cwd`` stays in the folder or
     repository checkout they were granted for, and is not marked untrusted.
     """
     checkouts = tuple(checkouts)
+    withdrawn = tuple(withdrawn)
     granted_raw = options.cwd or options.workdir
     granted = None if granted_raw is None else _resolved(granted_raw)
     same_scope = _same_trust_scope(granted_raw, cwd, checkouts)
@@ -162,13 +175,14 @@ def admissible_open_options(
                     options.workspace_roots,
                     besides=[] if cwd is None else [str(cwd)],
                     apart_from=checkouts,
+                    withdrawn=withdrawn,
                 )
             ],
             "access_roots": (
                 [
                     str(root)
                     for root in admissible_roots(
-                        options.access_roots, apart_from=checkouts
+                        options.access_roots, apart_from=checkouts, withdrawn=withdrawn
                     )
                 ]
                 if same_scope
@@ -186,6 +200,7 @@ def load_open_options(
     trust_store: TrustedFoldersManager,
     *,
     checkouts: Iterable[str] = (),
+    withdrawn: Iterable[str] = (),
 ) -> SessionOptions | None:
     """The options ``owner`` saved, as still safe to open with; None when
     another owner, or none, saved them.
@@ -193,7 +208,9 @@ def load_open_options(
     options = open_options_as_saved(session_dir, owner)
     if options is None:
         return None
-    return admissible_open_options(options, cwd, trust_store, checkouts=checkouts)
+    return admissible_open_options(
+        options, cwd, trust_store, checkouts=checkouts, withdrawn=withdrawn
+    )
 
 
 def open_options_as_saved(session_dir: Path, owner: JsonValue) -> SessionOptions | None:
@@ -218,16 +235,23 @@ def open_options_as_saved(session_dir: Path, owner: JsonValue) -> SessionOptions
 
 
 def admissible_roots(
-    paths: Iterable[str], *, besides: Iterable[str] = (), apart_from: Iterable[str] = ()
+    paths: Iterable[str],
+    *,
+    besides: Iterable[str] = (),
+    apart_from: Iterable[str] = (),
+    withdrawn: Iterable[str] = (),
 ) -> tuple[Path, ...]:
     """The folders of ``paths`` a session may be given, resolved: those that
     exist and can be read, other than ``besides`` (where the client and the
-    session stand, rather than folders reached out to), and neither inside
-    nor around any of ``apart_from`` (the checkouts a worktree session was
-    isolated from). Never raises.
+    session stand, rather than folders reached out to), neither inside nor
+    around any of ``apart_from`` (the checkouts a worktree session was
+    isolated from), and neither one of ``withdrawn`` nor around one (folders
+    the client gives no session any more; those inside are kept). Never
+    raises.
     """
     own = {_resolved(path) for path in besides}
     fenced = [root for root in map(_resolved, apart_from) if root is not None]
+    taken_back = _withdrawn_folders(withdrawn)
     kept: dict[Path, None] = {}
     for path in paths:
         root = _resolved(path)
@@ -235,10 +259,37 @@ def admissible_roots(
             root is not None
             and root not in own
             and not any(overlaps(root, other) for other in fenced)
+            and not _withdraws(root, taken_back)
             and _readable_dir(root)
         ):
             kept[root] = None
     return tuple(kept)
+
+
+def without_withdrawn_roots(
+    options: SessionOptions, withdrawn: Iterable[str]
+) -> SessionOptions:
+    """``options`` without the workspace and access roots that are or hold a
+    folder the client ``withdrawn``, for a record saved anew (a fork's).
+    Other roots stay as saved, unchecked: each open checks them.
+    """
+    taken_back = _withdrawn_folders(withdrawn)
+    if not taken_back:
+        return options
+
+    def kept(paths: list[str]) -> list[str]:
+        return [
+            path
+            for path in paths
+            if (root := _resolved(path)) is None or not _withdraws(root, taken_back)
+        ]
+
+    return options.model_copy(
+        update={
+            "workspace_roots": kept(options.workspace_roots),
+            "access_roots": kept(options.access_roots),
+        }
+    )
 
 
 def overlay_kept_open_options(
@@ -296,6 +347,23 @@ def _saved_by(
         return None
     granted_cwd = saved.get("cwd")
     return options, granted_cwd if isinstance(granted_cwd, str) else None
+
+
+def _withdrawn_folders(withdrawn: Iterable[str]) -> list[Path]:
+    """The absolute folders of ``withdrawn``, resolved. A relative or empty
+    entry would resolve against the server's own cwd: it is ignored.
+    """
+    return [
+        root
+        for path in withdrawn
+        if os.path.isabs(os.path.expanduser(path))
+        and (root := _resolved(path)) is not None
+    ]
+
+
+def _withdraws(root: Path, taken_back: Iterable[Path]) -> bool:
+    """Whether ``root`` is, or holds, one of the withdrawn folders."""
+    return any(other.is_relative_to(root) for other in taken_back)
 
 
 def _resolved(path: str) -> Path | None:

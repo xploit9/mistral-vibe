@@ -91,8 +91,9 @@ def test_a_process_that_expects_target_sessions_freezes_the_target_runtime_too(
 
     assert local["target_runtime_loaded"] is False
     assert target["target_runtime_loaded"] is True
-    # The target runtime's modules are about 140k objects.
-    assert target["frozen"] - local["frozen"] > 100_000
+    # Frozen, the target runtime's modules add about 139k objects; loaded after
+    # the freeze, they add none. The bound is about half that.
+    assert target["frozen"] - local["frozen"] > 70_000
 
 
 @pytest.mark.timeout(60)
@@ -147,7 +148,7 @@ async def test_a_failed_guess_or_preload_still_freezes_and_serves(
     await tune_gc_for_serving(target_sessions_possible=True)
 
     assert gc.get_freeze_count() > 0
-    assert gc.get_threshold()[0] == _gc_tuning._YOUNG_THRESHOLD
+    assert gc.get_threshold()[0] == 50_000
 
 
 @pytest.mark.asyncio
@@ -175,21 +176,29 @@ async def test_a_process_without_target_sessions_does_not_guess(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("restored_gc")
-async def test_the_shared_server_does_not_guess(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("expects_target", "expected_calls"),
+    [(True, ["guess", "preload"]), (False, ["guess"])],
+)
+async def test_the_shared_server_preloads_when_target_sessions_are_expected(
+    monkeypatch: pytest.MonkeyPatch, expects_target: bool, expected_calls: list[str]
 ) -> None:
     calls: list[str] = []
 
     def expects() -> bool:
         calls.append("guess")
-        return True
+        return expects_target
+
+    def preload() -> None:
+        calls.append("preload")
 
     monkeypatch.setattr(_gc_tuning, "expects_target_sessions", expects)
+    monkeypatch.setattr(_gc_tuning, "preload_target_runtime", preload)
     monkeypatch.setattr(_shared_serving, "_require_runtime", lambda _setup: None)
 
     await _shared_serving._prepare_to_serve(
         cast(Any, None), startup_started_at=None, tune_gc=True
     )
 
-    assert calls == []
+    assert calls == expected_calls
     assert gc.get_freeze_count() > 0

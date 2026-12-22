@@ -66,6 +66,10 @@ pub enum MouseTarget {
     ConfigDetails,
     /// The `/loop` add or edit form: a click focuses a field and moves its caret.
     LoopsForm,
+    /// The `/scratchpad` notes list.
+    Scratchpad,
+    /// The note `/scratchpad` shows, scrolled on its own.
+    ScratchpadNote,
     GoalConfirm,
     SessionsPage,
     /// The Sessions page preview's scrollbar: a drag scrolls its conversation.
@@ -76,6 +80,8 @@ pub enum MouseTarget {
     Plugins,
     TrustedFolders,
     Hooks,
+    /// The highlighted hook's details above the `/hooks` rows, scrolled on their own.
+    HooksDetails,
     /// The `/hooks` add or edit form: a click focuses a field and moves its caret.
     HooksForm,
     Skills,
@@ -388,6 +394,13 @@ fn handle_wheel(app: &mut App, event: MouseEvent) -> bool {
         MouseTarget::ArtifactsModal => crate::artifacts_modal::navigate(app, !up),
         MouseTarget::Loops => crate::loops::navigate(app, !up),
         MouseTarget::LoopsDetails => app.loops.details.scroll_by(!up, MOUSE_SCROLL_STEP as usize),
+        MouseTarget::HooksDetails => app.hooks.details.scroll_by(!up, MOUSE_SCROLL_STEP as usize),
+        MouseTarget::Scratchpad => crate::scratchpad::navigate(app, !up),
+        MouseTarget::ScratchpadNote => {
+            if let Some(reader) = app.scratchpad.reader.as_mut() {
+                reader.pane.scroll_by(!up, MOUSE_SCROLL_STEP as usize);
+            }
+        }
         MouseTarget::ConfigDetails => app
             .config_screen
             .details
@@ -404,7 +417,9 @@ fn handle_wheel(app: &mut App, event: MouseEvent) -> bool {
         | MouseTarget::SubagentList
         | MouseTarget::TasksPanel
         | MouseTarget::TranscriptSearch
-        | MouseTarget::Question => {
+        | MouseTarget::Question
+        | MouseTarget::McpOAuth
+        | MouseTarget::ConnectorAuth => {
             if let Some(list) = option_list(app, target) {
                 list.wheel(!up, MOUSE_SCROLL_STEP as usize);
             }
@@ -441,8 +456,6 @@ fn handle_wheel(app: &mut App, event: MouseEvent) -> bool {
         | MouseTarget::BottomApp
         | MouseTarget::LoopsForm
         | MouseTarget::HooksForm
-        | MouseTarget::McpOAuth
-        | MouseTarget::ConnectorAuth
         | MouseTarget::OidcRecovery
         | MouseTarget::BottomBar
         | MouseTarget::Onboarding

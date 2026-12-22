@@ -731,6 +731,13 @@ def strongest_turn_status(statuses: Iterable[OwnTurnStatus]) -> OwnTurnStatus:
     return "none"
 
 
+def waits_for_user(facts: TurnFacts) -> bool:
+    """Whether the session's turn, or a subagent's, waits for an answer from
+    the user: an approval or a question.
+    """
+    return "waiting_for_user" in {facts.status, facts.subagent_status}
+
+
 def status_runs(status: PublicSessionStatus) -> bool:
     return own_turn_status(status) != "none"
 
@@ -752,6 +759,21 @@ class SessionBackendTreeTurnWork(Protocol):
 
     @property
     def has_tree_turn_work(self) -> bool: ...
+
+
+@runtime_checkable
+class SessionBackendCutSource(SessionBackendTreeTurnWork, Protocol):
+    @property
+    def session_id(self) -> str: ...
+
+    @property
+    def cwd(self) -> str | None: ...
+
+    @property
+    def saved_store(self) -> Path | None: ...
+
+    @property
+    def ended_left_turn(self) -> bool: ...
 
 
 @runtime_checkable

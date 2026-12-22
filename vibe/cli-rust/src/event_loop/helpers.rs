@@ -33,6 +33,10 @@ pub(super) fn apply_command(app: &mut App, client: &Arc<Client>, command: Comman
             let (generation, event) = *event;
             crate::context_app::apply_event(app, generation, event)
         }
+        CommandEvent::Scratchpad(event) => {
+            let (generation, event) = *event;
+            crate::scratchpad::apply_event(app, generation, event)
+        }
         CommandEvent::SideQuestion(request, answer) => {
             crate::side_question::apply(app, request, answer)
         }
@@ -64,6 +68,9 @@ pub(super) fn apply_command(app: &mut App, client: &Arc<Client>, command: Comman
             harness.as_deref(),
         ),
         CommandEvent::Error(text) => local::add_command_error(&mut app.view.transcript, &id, &text),
+        CommandEvent::SubagentStopFailed { turns, message } => {
+            crate::subagents::stop::failed(app, &turns, &id, &message)
+        }
         CommandEvent::Runtime(runtime, text) => {
             event_handler::apply_runtime_value(app, &runtime);
             local::add_status(&mut app.view.transcript, &id, &text);

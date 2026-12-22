@@ -12,17 +12,21 @@ through the phases of a session's life, and the scenario reports for each phase:
   would otherwise read a bigger peak for the same allocations. The quiet phases (``idle``,
   ``close``, ``reopen_close``) allocate nothing on top of an earlier phase's leftovers and keep
   the rise over their own start, which is what makes a few MiB of transient visible there;
-- ``held``: its steady level after the phase and a full garbage collection in the server, over
-  the level before the session was touched (read after one too). The level before the collection
+- ``held``: its steady level after the phase, a full garbage collection in the server and the
+  free heap given back to the OS (glibc's ``malloc_trim``; nothing on macOS), over the level
+  before the session was touched (read after both too). The level before the collection
   is ``held_uncollected_mib``, with ``gc_unreachable`` (what the collection found in reference
   cycles) and ``gc_objects`` (live objects after it); no limit reads them. Without the collection,
   one 96-turn repeat in ten read about 60 MiB of garbage the server had not collected yet.
 
 Each figure is the median of the repeats, except for the rows of ``LOWEST_OF_REPEATS``: the lowest
-of them. A 12-turn close keeps about 100 MiB of the heap it freed in about one repeat in six; the
-reopen then runs inside it, so its absolute peak reads what the close kept instead of what the
-reopen reached. The lowest repeat is the reopen's own. Other rows keep the median: their limits
-cover that noise (the 96-turn reopen peak).
+of them. A close keeps part of the heap it freed in some repeats — the allocator does not give it
+back, and a full collection does not release it either — and the phases that run inside or after
+it read what the close kept instead of what they reached or hold. The lowest repeat is the one
+that gave the heap back. The rows that read it are the 12-turn reopen peak (a close keeps about
+100 MiB in about one repeat in six) and, on the 96-turn shape, the turn, idle and close held rows
+and the reopen peak (VIBE-7342: replayed over 47 main lane reports, their medians fail 14, their
+lowest 3). Other rows keep the median: their limits cover that noise.
 
 Phases: ``attach`` (``session/resume``), ``turn`` (one turn with big tool outputs), ``idle``,
 ``close`` (the client closes its channel), ``reopen`` (attach again), ``reopen_close``.
@@ -72,7 +76,17 @@ WARM_UP_SETTLE_S = 2.0
 GENERATION_SEED = 7
 FLATNESS_FLOOR_MIB = 20.0
 QUIET_PHASES = ("idle", "close", "reopen_close")
-LOWEST_OF_REPEATS = {"t12_reopen_peak_mib"}
+# Rows whose figure is the lowest repeat, not the median: a close keeps freed heap the allocator
+# does not give back in some repeats (a full collection does not release it), and these rows read
+# what the close kept. The lowest repeat is the one that gave the heap back. See README, "The
+# 12-turn reopen peak is the lowest repeat" and the 18 Dec VIBE-7342 update.
+LOWEST_OF_REPEATS = {
+    "t12_reopen_peak_mib",
+    "t96_turn_held_mib",
+    "t96_idle_held_mib",
+    "t96_close_held_mib",
+    "t96_reopen_peak_mib",
+}
 FLAT_NONE = {(phase, "peak") for phase in QUIET_PHASES}
 FLAT_PHASES = tuple(
     (phase, kind)
@@ -150,7 +164,7 @@ async def _phase(
         "wall_s": round(wall_s, 2),
         **seen,
     }
-    for key in ("gc_objects", "gc_unreachable"):
+    for key in ("gc_objects", "gc_unreachable", "heap_trimmed"):
         if key in collected:
             phase[key] = collected[key]
     return phase
@@ -575,7 +589,7 @@ def render_section(name: str, sc: dict[str, Any]) -> list[str]:
         f"(the lowest for {', '.join(sorted(LOWEST_OF_REPEATS))}), "
         "MiB over the level before the session was touched: the highest level of the phase "
         "(peak; over the phase's start for idle, close and reopen_close) and its steady level "
-        "after a full garbage collection (held).",
+        "after a full garbage collection and the free heap given back (held).",
         "",
         "| phase | "
         + " | ".join(f"{turns}-turn peak | {turns}-turn held" for turns in shapes)

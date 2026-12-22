@@ -97,6 +97,8 @@ mod shared_server_force;
 #[cfg(unix)]
 mod shared_server_private_paths;
 #[cfg(unix)]
+mod shared_server_reparent;
+#[cfg(unix)]
 mod shared_server_waits;
 mod shutdown_signal;
 mod startup_banners;
@@ -109,6 +111,7 @@ mod startup_telemetry_ready;
 mod suspend_lifecycle;
 mod terminal_disconnect;
 mod terminal_init;
+mod terminal_size_error;
 mod theme_picker_state;
 mod tls_custom_roots;
 mod tmux_focus_poller;
@@ -121,6 +124,7 @@ mod update_pypi_gateway;
 mod update_use_case;
 mod update_uv_oracle_fallback;
 mod update_uv_system_certs;
+mod update_uv_warm;
 mod voice_settings_cache;
 mod voice_settings_draft;
 mod whats_new_cache;

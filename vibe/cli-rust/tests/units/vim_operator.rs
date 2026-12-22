@@ -31,11 +31,31 @@ fn undo_and_redo_leave_the_caret_where_vim_does() {
     assert_edit("abc", 2, "Xu", ("abc", 1));
     assert_edit("ab\ncd", 1, "oX⎋u", ("ab\ncd", 1));
     assert_edit("one\n  two\nthree", 7, "ddu", ("one\n  two\nthree", 6));
+    // Undoing a change of several lines lands on the second line, at the caret's column.
+    assert_edit(
+        "x\n\n  ab\n  cd\n  ef",
+        6,
+        "2ccZ⎋u",
+        ("x\n\n  ab\n  cd\n  ef", 11),
+    );
     let mut redo = app(Mode::Normal, "one,two;three", 4);
     type_keys(&mut redo, "cwZ⎋u");
     send_key(&mut redo, ctrl('r'));
     assert_eq!(redo.chat_input.input, "one,Z;three");
     assert_eq!(vibe_rs::vim::caret(&redo), 4);
+}
+
+#[test]
+fn a_line_operator_up_never_leaves_the_caret_inside_a_mention() {
+    // `k` from column 3 aims inside the mention `@a.txt`: undo of `dk`, and `yk`, land at its start.
+    for keys in ["yk", "dku"] {
+        let mut a = app(Mode::Normal, "@a.txt x\nabcdefgh", 12);
+        a.chat_input.add_mention(0, 6);
+        assert_eq!(
+            type_keys(&mut a, keys),
+            ("@a.txt x\nabcdefgh".to_owned(), 0)
+        );
+    }
 }
 
 #[test]

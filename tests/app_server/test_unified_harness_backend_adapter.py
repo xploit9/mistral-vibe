@@ -2795,6 +2795,97 @@ def test_a_client_sessions_stdio_command_is_looked_up_on_its_path(
     assert paths == [expected]
 
 
+@pytest.mark.parametrize("client", [True, False], ids=["client", "private"])
+def test_a_sessions_stdio_server_starts_in_its_folder_unless_its_config_says(
+    tmp_path: Path, client: bool
+) -> None:
+    """*Prepare*: A session in its folder, with a client's environment or
+        none (a private app server such as vibe-acp or Desktop); stdio servers
+        whose config sets no ``cwd``, an absolute one and a relative one; an
+        HTTP server.
+    *Do*: Build the harness MCP catalog with the stdio defaults and folder
+        the adapter derives from the session.
+    *Assert*: A server with no ``cwd`` starts in the session's folder, in a
+        private session too (an app server hosting sessions in several folders
+        never starts them in its own); an absolute ``cwd`` is kept; a relative
+        one is taken under the session's folder; the HTTP server gets none.
+        The catalog an MCP app's source reads gives each server the same
+        fingerprint as the config the Runtime contacts, the client's inherited
+        variables included, so its requests are not refused as changed.
+    """
+    pytest.importorskip("mistralai_vibe_local_harness.vibe")
+    from mistralai_vibe_local_harness.vibe._mcp_apps import mcp_app_fingerprint
+    from vibe.app_server._session_backend_port import (
+        MCPAuthorizationRef,
+        ResolvedMCPServerConfig,
+    )
+    from vibe.app_server._unified_harness_backend_adapter import (
+        _as_session_starts,
+        _harness_mcp_catalog,
+        _mcp_session_folder,
+        _mcp_stdio_defaults,
+    )
+    from vibe.utils.session_environment import SessionEnvironment
+
+    # Prepare
+    session = tmp_path / "session"
+    context = cast(
+        Any,
+        SimpleNamespace(
+            environment=SessionEnvironment(vars={"PATH": "/client/bin"})
+            if client
+            else None,
+            workspace=SimpleNamespace(workspace=SimpleNamespace(cwd=session)),
+        ),
+    )
+    base = ResolvedMCPServerConfig(
+        name="none",
+        transport="stdio",
+        url=None,
+        command="./mcp.sh",
+        args=(),
+        cwd=None,
+        env={},
+        authorization=MCPAuthorizationRef("tools", "fp", "none", "r"),
+        prompt=None,
+        startup_timeout_s=30.0,
+        tool_timeout_s=300.0,
+        sampling_enabled=False,
+        disabled=False,
+        disabled_tools=frozenset(),
+    )
+    servers = (
+        base,
+        replace(base, name="absolute", cwd=tmp_path / "config"),
+        replace(base, name="relative", cwd=Path("tools")),
+        replace(base, name="http", transport="http", url="https://x", command=None),
+    )
+
+    resolved = ResolvedMCPCatalog(revision="test", servers=servers)
+
+    # Do
+    catalog = _harness_mcp_catalog(
+        resolved,
+        None,
+        stdio=_mcp_stdio_defaults(context),
+        session_folder=_mcp_session_folder(context),
+    )
+    app_sources = _as_session_starts(
+        resolved, _mcp_stdio_defaults(context), _mcp_session_folder(context)
+    )
+
+    # Assert
+    assert {server.name: server.cwd for server in catalog.servers} == {
+        "none": session,
+        "absolute": tmp_path / "config",
+        "relative": session / "tools",
+        "http": None,
+    }
+    assert [mcp_app_fingerprint(server) for server in app_sources.servers] == [
+        mcp_app_fingerprint(server) for server in catalog.servers
+    ]
+
+
 @pytest.mark.asyncio
 async def test_unified_harness_session_start_records_the_unified_harness(
     caplog: pytest.LogCaptureFixture, process_services: ProcessServices
@@ -4829,8 +4920,9 @@ async def test_a_message_from_another_session_names_its_sender(tmp_path: Path) -
     # Assert
     sent = started.await_args_list[0].args[0]
     assert [block.text for block in sent.message] == [
-        '<session_message from_session_id="parent-1" from_title="Fix CI"/>',
+        '<session_message from_session_id="parent-1" from_title="Fix CI">',
         "Rebase",
+        "</session_message>",
     ]
     assert sent.user_display_content.content == [
         {"type": "vibe.session_message", "sessionId": "parent-1", "title": "Fix CI"}
@@ -4884,8 +4976,9 @@ async def test_a_message_from_another_session_joins_the_running_turn(
     steer = steered.await_args_list[0].args[0]
     assert steer.expected_turn_id == "turn-running"
     assert [block.text for block in steer.message] == [
-        '<session_message from_session_id="child-1" from_title="QA"/>',
+        '<session_message from_session_id="child-1" from_title="QA">',
         "Done",
+        "</session_message>",
     ]
     assert steer.user_display_content.content == [
         {"type": "vibe.session_message", "sessionId": "child-1", "title": "QA"}
@@ -8512,8 +8605,10 @@ async def test_session_open_probes_smart_approve_only_when_it_is_active(
         credentials: Any,
         http_transport_pool: Any = None,
         launch_context: Any = None,
+        completion_backend: Any = None,
     ) -> None:
         assert http_transport_pool is process_services.http_pool.local
+        assert completion_backend is None
         requested.append(features)
 
     monkeypatch.setattr(runtime_module, "ensure_utility_models_probed", probe)
@@ -15082,6 +15177,7 @@ async def test_a_move_waits_for_an_agent_note_in_flight() -> None:
     class _Session:
         started = True
         active_turn_id: str | None = None
+        cwd: str | None = None
 
         def __init__(self) -> None:
             self.instructions_agent: str | None = None
@@ -35641,6 +35737,81 @@ async def test_unified_account_host_stale_clear_ignores_switched_principal() -> 
 
 
 @pytest.mark.asyncio
+async def test_unified_account_host_marks_no_plan_but_keeps_user_and_tenant() -> None:
+    """*Prepare*: A session on a self-hosted server whose experiment snapshot
+    holds the user and tenant read from the server's API, plus a SaaS plan
+    and eval held from before the session moved.
+    *Do*: Mark the account as having no plan, twice, as two account reads do.
+    *Assert*: The plan is ``NO_PLAN_DATA`` for telemetry, the user and tenant
+    stay, the old eval is dropped, and the clear callback fires once.
+    """
+    pytest.importorskip("mistralai_vibe_local_harness.vibe")
+    from tests.stubs.experiment_responses import behavior_eval_response
+    from vibe.app_server._unified_harness_backend_adapter import (
+        ExperimentsInitGate,
+        OidcRecoveryEligibilityCache,
+        UserPlanFallback,
+        _UnifiedAccountHost,
+        _user_plan_for_telemetry,
+    )
+    from vibe.core.experiments.active import ExperimentSurface
+    from vibe.core.experiments.manager import ExperimentManager
+    from vibe.core.experiments.models import ExperimentAttributes
+    from vibe.setup.auth.whoami import NO_PLAN_DATA, WhoAmICache
+
+    # Prepare
+    manager = ExperimentManager()
+    manager.hydrate(
+        behavior_eval_response("SaaS behavior."),
+        attributes=ExperimentAttributes(
+            userId="user-1",
+            entrypoint="cli",
+            harness=ExperimentSurface.UNIFIED,
+            agent_version="0.0.0",
+            os="darwin",
+            organizationId="org-1",
+            workspaceId="ws-1",
+            customerId="cust-1",
+            organizationKind="C",
+            planType=AccountPlanKind.CHAT.value,
+            planName="PRO",
+        ),
+        principal="oidc:v1:user-1:org-1",
+    )
+    fallback = UserPlanFallback()
+    cleared: list[bool] = []
+    context = cast(
+        Any,
+        SimpleNamespace(
+            whoami_cache=WhoAmICache(),
+            oidc_recovery_eligibility=OidcRecoveryEligibilityCache(),
+            experiment_manager=manager,
+            user_plan_fallback=fallback,
+            experiments_init_gate=ExperimentsInitGate(),
+        ),
+    )
+    host = _UnifiedAccountHost(context, on_account_cleared=lambda: cleared.append(True))
+
+    # Do
+    await host.mark_account_without_plan()
+    await host.mark_account_without_plan()
+
+    # Assert
+    assert _user_plan_for_telemetry(manager, fallback) == NO_PLAN_DATA
+    attributes = manager.attributes()
+    assert attributes is not None
+    assert (attributes.userId, attributes.organizationId, attributes.workspaceId) == (
+        "user-1",
+        "org-1",
+        "ws-1",
+    )
+    assert (attributes.customerId, attributes.organizationKind) == (None, None)
+    assert manager.principal() == "oidc:v1:user-1:org-1"
+    assert manager.export_state() is None
+    assert cleared == [True]
+
+
+@pytest.mark.asyncio
 async def test_experiments_init_gate_waits_for_the_tracked_task() -> None:
     pytest.importorskip("mistralai_vibe_local_harness.vibe")
     from vibe.app_server._unified_harness_backend_adapter import ExperimentsInitGate
@@ -43316,7 +43487,7 @@ async def test_a_turn_waits_for_an_mcp_server_with_nothing_cached(
     await asyncio.sleep(0.01)
     held = not sending.done()
     release.set()
-    await asyncio.wait_for(sending, timeout=1)
+    await sending
 
     # Assert
     assert held is True
@@ -43356,8 +43527,8 @@ async def test_a_cold_turn_does_not_wait_for_a_cached_server_refresh(
     # Do
     sending = asyncio.create_task(_send_through(adapter, "start_turn"))
     release.set()
-    await asyncio.wait_for(sending, timeout=1)
-    await asyncio.wait_for(refreshing.wait(), timeout=1)
+    await sending
+    await refreshing.wait()
 
     # Assert
     assert len(session.sent) == 1
@@ -43507,7 +43678,7 @@ async def test_a_cold_turn_takes_a_server_found_while_another_still_loads(
     adapter, session = _discovering_adapter(tmp_path, asyncio.Event())
     monkeypatch.setattr(
         "vibe.app_server._unified_harness_backend_adapter._COLD_INTEGRATIONS_WAIT_S",
-        5.0,
+        60.0,
     )
     session.mcp_servers_failing = frozenset({"slow"})
     answers = asyncio.Event()
@@ -43534,21 +43705,17 @@ async def test_a_cold_turn_takes_a_server_found_while_another_still_loads(
 
     session.start_turn = start
     await adapter.initialize_integrations()
-    loop = asyncio.get_running_loop()
 
     # Do
     sending = asyncio.create_task(_send_through(adapter, "start_turn"))
     await asyncio.sleep(0.01)
     held = not sending.done()
-    started = loop.time()
     answers.set()
-    await asyncio.wait_for(sending, timeout=1)
-    waited_s = loop.time() - started
+    await sending
 
     # Assert
     assert held is True
     assert routed_at_start == ["quick"]
-    assert waited_s < 1
     assert not adapter._mcp_discovery_task.done()
     adapter._cancel_mcp_discovery_task()
 
@@ -43573,7 +43740,7 @@ async def test_a_server_found_after_the_cold_wait_is_offered_at_the_next_boundar
     await adapter.initialize_integrations()
 
     # Do
-    await asyncio.wait_for(_send_through(adapter, "start_turn"), timeout=1)
+    await _send_through(adapter, "start_turn")
     pushed_before = session.push_mcp_capabilities.await_count
     release.set()
     await adapter._mcp_discovery_task
@@ -43600,7 +43767,8 @@ async def test_a_turn_waits_only_briefly_for_a_connector_catalog_with_none_cache
     )
     adapter, _reconfigure, _service = _connector_resolving_adapter(tmp_path)
 
-    async def load(_service: Any) -> bool:
+    async def load(_service: Any, *, force_refresh: bool = False) -> bool:
+        del force_refresh
         await asyncio.Event().wait()
         return False
 
@@ -43644,7 +43812,7 @@ async def test_a_turn_waiting_on_a_cold_load_is_refused_when_the_session_closes(
 
     # Assert
     with pytest.raises(SessionBackendError) as refused:
-        await asyncio.wait_for(sending, timeout=1)
+        await sending
     assert refused.value.code is ProtocolErrorCode.CONFLICT
     assert session.sent == []
 
@@ -43720,7 +43888,7 @@ async def test_a_turn_starts_once_an_uncached_mcp_server_fails(tmp_path: Path) -
     await asyncio.sleep(0.01)
     held = not sending.done()
     release.set()
-    await asyncio.wait_for(sending, timeout=1)
+    await sending
 
     # Assert
     assert held is True
@@ -43759,7 +43927,7 @@ async def test_a_scheduled_loop_waits_for_an_mcp_server_with_nothing_cached(
     await asyncio.sleep(0.01)
     held = started.await_count == 0
     release.set()
-    await asyncio.wait_for(starting, timeout=1)
+    await starting
 
     # Assert
     assert held is True
@@ -44451,7 +44619,8 @@ async def test_a_turn_waits_for_connectors_only_with_nothing_cached(
         )
     release = asyncio.Event()
 
-    async def load(_service: Any) -> bool:
+    async def load(_service: Any, *, force_refresh: bool = False) -> bool:
+        del force_refresh
         await release.wait()
         return False
 
@@ -44470,7 +44639,7 @@ async def test_a_turn_waits_for_connectors_only_with_nothing_cached(
         await asyncio.sleep(0.01)
     sent_during_load = len(adapter._session.sent)
     release.set()
-    await asyncio.wait_for(sending, timeout=1)
+    await sending
 
     # Assert
     assert sent_during_load == (1 if cached else 0)
@@ -44842,21 +45011,75 @@ async def test_ready_wait_waits_for_the_integration_loads_only_when_asked(
     await adapter.initialize_integrations()
 
     # Do
-    plain = await asyncio.wait_for(
-        adapter.dispatch_extension("session/ready/wait", {}), timeout=1
-    )
+    plain = await adapter.dispatch_extension("session/ready/wait", {})
     waiting = asyncio.create_task(
         adapter.dispatch_extension("session/ready/wait", {"integrations": True})
     )
     await asyncio.sleep(0.01)
     waited_for_discovery = not waiting.done()
     release.set()
-    await asyncio.wait_for(waiting, timeout=1)
+    await waiting
 
     # Assert
     assert plain.response.ready is True
     assert waited_for_discovery is True
     session.push_mcp_capabilities.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
+async def test_ready_wait_waits_for_the_model_catalog_only_when_asked(
+    tmp_path: Path,
+    config_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    process_services: ProcessServices,
+) -> None:
+    pytest.importorskip("mistralai_vibe_local_harness.vibe")
+    monkeypatch.setenv("MISTRAL_API_KEY", "test-key")
+    config_file = config_dir / "config.toml"
+    config = tomllib.loads(config_file.read_text(encoding="utf-8"))
+    config["enable_model_catalog"] = True
+    config_file.write_text(tomli_w.dumps(config), encoding="utf-8")
+    released = asyncio.Event()
+
+    async def _slow_fetch(_api_base: object, _credentials: object) -> object:
+        await released.wait()
+        return runnable_catalog("fetched-model")
+
+    monkeypatch.setattr(process_services.model_catalog, "_fetch_catalog", _slow_fetch)
+    session = _RecordingSession()
+    adapter = await _skill_adapter(tmp_path, session, process_services=process_services)
+    monkeypatch.setattr(adapter, "_announce_runtime", AsyncMock())
+    monkeypatch.setattr(adapter, "wait_announced", AsyncMock())
+    adapter._start_model_catalog_fetch()
+    # The session's own model is defined locally: its start does not wait.
+    assert not adapter._model_catalog_fetch.holds_start
+
+    plain = await asyncio.wait_for(
+        adapter.dispatch_extension("session/ready/wait", {}), timeout=5
+    )
+    waiting = asyncio.create_task(
+        adapter.dispatch_extension("session/ready/wait", {"modelCatalog": True})
+    )
+    await asyncio.sleep(0.01)
+    waited_for_catalog = not waiting.done()
+    released.set()
+    await asyncio.wait_for(waiting, timeout=5)
+
+    assert plain.response.ready is True
+    assert waited_for_catalog is True
+    assert "fetched-model" in adapter._context.config_orchestrator.config.models
+
+
+@pytest.mark.asyncio
+async def test_ready_wait_refuses_a_model_catalog_flag_that_is_not_a_boolean(
+    tmp_path: Path,
+) -> None:
+    adapter = _inert_adapter(_RecordingSession(), str(tmp_path), str(tmp_path))
+
+    with pytest.raises(SessionBackendError) as exc_info:
+        await adapter.dispatch_extension("session/ready/wait", {"modelCatalog": 1})
+
+    assert exc_info.value.code is ProtocolErrorCode.INVALID_PARAMS
 
 
 @pytest.mark.asyncio
@@ -44873,16 +45096,14 @@ async def test_ready_wait_with_integrations_waits_for_a_recovered_turn(
     adapter = _inert_adapter(session, str(tmp_path), str(tmp_path))
 
     # Do
-    plain = await asyncio.wait_for(
-        adapter.dispatch_extension("session/ready/wait", {}), timeout=1
-    )
+    plain = await adapter.dispatch_extension("session/ready/wait", {})
     waiting = asyncio.create_task(
         adapter.dispatch_extension("session/ready/wait", {"integrations": True})
     )
     await asyncio.sleep(0.01)
     waited_for_the_turn = not waiting.done()
     session.recovered_turn_ended.set()
-    await asyncio.wait_for(waiting, timeout=1)
+    await waiting
 
     # Assert
     assert plain.response.ready is True

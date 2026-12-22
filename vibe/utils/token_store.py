@@ -19,7 +19,6 @@ import stat
 from threading import Lock, RLock
 
 from filelock import FileLock
-import keyring
 import keyring.backends.fail
 import keyring.backends.null
 from keyring.errors import KeyringError
@@ -27,6 +26,7 @@ from keyring.errors import KeyringError
 from vibe.observability.logging import logger
 from vibe.utils.file_lock import sibling_lock_path
 from vibe.utils.io import atomic_write_bytes, ensure_private_dir
+from vibe.utils.keyring import KEYRING_CONFIG_ERRORS, get_keyring_backend
 from vibe.utils.platform import is_windows
 from vibe.utils.session_environment import session_variables
 
@@ -77,8 +77,8 @@ def configured_token_store() -> TokenStoreKind | None:
 def has_keyring_backend() -> bool:
     """Whether ``keyring`` resolves a usable OS keyring backend."""
     try:
-        backend = keyring.get_keyring()
-    except (ImportError, KeyringError):
+        backend = get_keyring_backend()
+    except (ImportError, KeyringError, *KEYRING_CONFIG_ERRORS):
         return False
     return not isinstance(
         backend, (keyring.backends.fail.Keyring, keyring.backends.null.Keyring)

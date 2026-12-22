@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from contextlib import AbstractAsyncContextManager
 import importlib
 import threading
-from typing import TYPE_CHECKING, Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 
 from vibe.utils.http import client_certificate, system_trust_store_enabled
 
@@ -13,6 +14,7 @@ if TYPE_CHECKING:
         HttpTransportPool as LocalHttpTransportPool,
         HttpTransportPoolPolicy as LocalHttpTransportPoolPolicy,
     )
+    from vibe.core.llm.completion import UtilityCompletionBackend
 
 
 class TargetHttpTransportPool(Protocol):
@@ -20,6 +22,13 @@ class TargetHttpTransportPool(Protocol):
 
     @property
     def is_closed(self) -> bool: ...
+
+    def borrow_client(
+        self,
+        *,
+        pool_class: Literal["completion", "mcp", "catalogue"] = ...,
+        follow_redirects: bool = ...,
+    ) -> AbstractAsyncContextManager[Any]: ...
 
     async def aclose(self) -> None: ...
 
@@ -122,4 +131,23 @@ class SharedHttpTransportPool:
             raise first_error
 
 
-__all__ = ["SharedHttpTransportPool", "TargetHttpTransportPool"]
+def utility_completion_backend_for(
+    runtime_type: Literal["local", "target"],
+    http_pool: SharedHttpTransportPool | None = None,
+) -> UtilityCompletionBackend | None:
+    if runtime_type != "target":
+        return None
+    from vibe.app_server._target_utility_completion import (
+        TargetUtilityCompletionBackend,
+    )
+
+    return TargetUtilityCompletionBackend(
+        http_transport_pool=None if http_pool is None else http_pool.target
+    )
+
+
+__all__ = [
+    "SharedHttpTransportPool",
+    "TargetHttpTransportPool",
+    "utility_completion_backend_for",
+]

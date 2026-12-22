@@ -147,6 +147,7 @@ def with_grant_scope(
     ) and not required
     if (
         detail.gate is ApprovalGate.UNKNOWN
+        or detail.outside_default_scope is True
         or unscoped_call_scoped
         or has_secret
         or touches_creds
@@ -178,7 +179,11 @@ def with_grant_scope(
             for choice in choices
             if choice is not ApprovalDecisionType.APPROVE_PERMANENTLY
         ]
-    path_scope_choices = [] if widens else available_path_scopes(required)
+    path_scope_choices = (
+        []
+        if widens or detail.outside_default_scope is True
+        else available_path_scopes(required)
+    )
     scoped = detail.model_copy(
         update={
             "required_permissions": required,
@@ -603,7 +608,7 @@ def remembered_scope_kind(rule: ApprovedRule) -> GrantScopeKind:
 def escaped_subject(text: str) -> str:
     return "".join(
         char.encode("unicode_escape").decode("ascii")
-        if unicodedata.category(char) in {"Cc", "Cf"}
+        if unicodedata.category(char) in {"Cc", "Cf", "Zl", "Zp"}
         else char
         for char in text
     )

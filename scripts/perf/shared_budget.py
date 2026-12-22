@@ -124,6 +124,16 @@ HEADER = """\
 # 0.2 s); no limit was raised (README, "A steady measurement").
 # `t12_reopen_store_read_mib` was raised once more for the input read-back of a window that
 # starts inside a Turn (#97535): dashboard-prs build 457493 measured 61.2; limit at that plus 1 %.
+# Target Sessions save a large tool result to a file (large-output handling turned on for the target
+# runtime). In the one `turn` phase (a turn with big tool outputs) the 12-turn session is saved 54 times,
+# not 50 (one more Core action per result, and its file's fsync). The 96-turn session sits just under the
+# 800,000-token compaction threshold (about 750,000 tokens of context): the three outputs, inline,
+# pushed it over, so the turn compacted it (15 more model calls, 83 saves, the Core checkpoint
+# `session.json` cut from 12.8 MiB to 0.4 MiB); as receipts they do not, so it saves 54 times and the
+# reopen rewrites the 12.8 MiB checkpoint three times (49 MiB, not 25.6). Measured in build 504036 and
+# its retry (identical counts) and in a local A/B of the one policy switch. `t12_turn_fsyncs`,
+# `_store_writes`, `_store_written_mib` and `t96_reopen_store_written_mib` are raised to those counts
+# plus the row's headroom; the `t96_turn` work rows are lowered with `shared_budget lower`.
 # `[target/subagents] peak_open_fds` was raised for the released-session collector (VIBE-6483):
 # its full collection after sessions close costs two file descriptors at the subagents peak,
 # measured 30.
@@ -147,9 +157,27 @@ HEADER = """\
 # raises a held or peak reading by that much at most. Main's worst report stays at least 7.3 MiB
 # under each lowered limit (attach peaks 59.3 and 158.7 against 67 and 166, turn peak 436.5
 # against 471, held 222.5 and 222.9 against 241 to 242 and 235) and each kept held limit has
-# more room. The two attach held rows sit above their peak rows (67 and 166) and so fail nothing
-# today: the peak rows guard attach until main reports of this meter can lower them. The 12-turn
-# reopen peak keeps 75, the 96-turn one 272.
+# more room. The two attach held rows sat above their peak rows (67 and 166) and so failed
+# nothing: the peak rows guarded attach until main reports of this meter lowered the 12-turn one
+# (below); the 96-turn row keeps 172, still above its peak row. The 12-turn reopen peak keeps 75,
+# the 96-turn one 272.
+# `[target/empty] peak_open_fds` was raised for the background worker's stderr pipe (VIBE-7476):
+# one file descriptor while a worker runs, measured 23 on dashboard-prs build 500179.
+# Lowered with Harness 0.1.49 (#105665: shared HTTP pool, MCP loaded lazily) and HAR-1784 (#105360):
+# `shared_budget lower` over three builds of one head (dashboard-prs 499417, 499781, 501368; 9
+# target_memory repeats). Down: target `total_http_clients` (empty 1, history 0 and subagents 1,
+# as measured in every report), subagents `peak_open_fds`, the 12-turn reopen `json_dump_kib`
+# row and the 96-turn attach `json_dump_kib` row. Kept: the 12-turn and 96-turn attach and
+# reopen `store_read_mib` rows and the 12-turn attach and 96-turn reopen `json_dump_kib` rows
+# (the builds differ by up to 25 %, more than their headroom; the 12-turn reopen read 41 MiB on
+# dashboard-prs 505795, over the 39.1 that `lower` gave), the
+# 12-turn close, reopen and reopen_close held rows (single repeats reach 105 MiB when no
+# collection has run yet), and the attach held rows (above). The six rows `lower` would add for
+# the target `resident` scenario are left out.
+# `t12_attach_held_mib` was lowered to 62 from 126 main lane reports of memory meter 3, under its
+# peak row (README, "18 Dec: the 12-turn attach held limit comes down").
+# Memory meter 4 (held levels after the free heap is given back): the absolute peak and held rows
+# were set again from 3 lane reports of one head (README, "18 Dec: memory meter 4").
 """
 
 

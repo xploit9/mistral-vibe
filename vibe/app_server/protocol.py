@@ -13,6 +13,7 @@ from pydantic import (
     Field,
     JsonValue,
     PrivateAttr,
+    StrictBool,
     StrictInt,
     StrictStr,
     StringConstraints,
@@ -203,6 +204,7 @@ SERVER_METHODS: tuple[str, ...] = (
     "mcp_catalog/refresh",
     "mcp_catalog/remove",
     "mcp_catalog/toggle",
+    "mcp_local/servers/list",
     "mcp_local/tools/call",
     "mcp_local/tools/list",
     "narration/summarize",
@@ -239,10 +241,12 @@ SERVER_METHODS: tuple[str, ...] = (
     "session/approvalPolicy/update",
     "session/backgroundProcess/output",
     "session/backgroundProcess/stop",
+    "session/clientLoss/update",
     "session/compact",
     "session/continue",
     "session/context/inject",
     "session/context/read",
+    "session/cut/read",
     "session/delete",
     "session/fork",
     "session/history/clear",
@@ -272,6 +276,7 @@ SERVER_METHODS: tuple[str, ...] = (
     "session/rewind",
     "session/rewind/read",
     "session/rewind/summarize",
+    "session/scratchpad/read",
     "session/settings/update",
     "session/shellCommand",
     "session/sideQuestion",
@@ -832,6 +837,36 @@ class SessionStopResponse(ProtocolModel):
     closed: bool = True
 
 
+class SessionClientLossUpdateParams(ProtocolModel):
+    """The connection's keep-running switch, for the shared server: whether
+    the session it holds runs on with no client, as a background session, if
+    the connection ends without ``session/stop`` (a quit, a crash, a closed
+    terminal), or stops as ``session/stop`` would (the default). It stays set
+    when the connection opens another session. Other app servers ignore it.
+    """
+
+    session_id: str
+    keep_running: StrictBool
+
+
+SERVER_CLOSING: Final = "server/closing"
+
+
+class ServerClosingParams(ProtocolModel):
+    """``server/closing``: the shared server drains. Sent once to each
+    connected client after it stops taking connections and before it ends
+    the client's connection, so the end of stream that follows is the
+    server's stop, not a crash. Best effort: a connection whose notifications
+    are withheld does not get it.
+
+    ``reason``: why it stops. A client sees ``stop`` (hello ``stop``, as
+    ``vibe stop`` sends) or ``signal`` (SIGTERM) today; values may be added,
+    and a client shows one it does not know as a stop of the server.
+    """
+
+    reason: str
+
+
 class SessionSubagentsWaitParams(ProtocolModel):
     """Experimental: wait until no subagent of the session has a turn running.
 
@@ -975,6 +1010,22 @@ class StoppedLeftTurnEntry(ProtocolModel):
 class LeftTurnsInterruptResponse(ProtocolModel):
     status: LeftTurnsStatus
     turns: list[StoppedLeftTurnEntry] = Field(default_factory=list)
+
+
+class CutSessionsReadParams(ProtocolModel):
+    """Interrupted sessions in the configured user store. Never resumes them."""
+
+
+class CutSession(ProtocolModel):
+    session_id: str
+    title: str | None
+    cwd: str
+    kind: str
+    at: int
+
+
+class CutSessionsReadResponse(ProtocolModel):
+    sessions: list[CutSession] = Field(default_factory=list)
 
 
 class TurnsInFlightReadParams(ProtocolModel):
@@ -1969,6 +2020,10 @@ class SessionReadyWaitParams(ProtocolModel):
     # timeout: for a client that sends one message and never a second, which
     # would otherwise run without tools found after it started.
     integrations: bool = False
+    # Also wait for the model catalog fetch the session opened with, within its
+    # cap, even when the session's model does not depend on it: for a client
+    # that lists the models once, when the session opens.
+    model_catalog: bool = False
 
 
 class SessionReadyReadResponse(ProtocolModel):
@@ -3548,6 +3603,32 @@ class SessionContextReadParams(ProtocolModel):
 
 class SessionContextReadResponse(ProtocolModel):
     breakdown: ContextBreakdown
+
+
+class SessionScratchpadReadParams(ProtocolModel):
+    session_id: str
+
+
+class ScratchpadFile(ProtocolModel):
+    """One note in a session's scratchpad, by its path relative to the scratchpad.
+
+    ``truncated`` is true when ``content`` stops before the end of the file.
+    """
+
+    path: str
+    content: str = ""
+    truncated: bool = False
+
+
+class SessionScratchpadReadResponse(ProtocolModel):
+    """The notes the agent saved in its scratchpad, read without a model call.
+
+    Files are sorted by path. Past the response's size budget, the remaining
+    files are left out and counted in ``omitted_files``.
+    """
+
+    files: list[ScratchpadFile] = Field(default_factory=list)
+    omitted_files: int = Field(default=0, ge=0)
 
 
 class SessionSuggestPromptParams(ProtocolModel):

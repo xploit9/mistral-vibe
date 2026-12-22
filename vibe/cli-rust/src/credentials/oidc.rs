@@ -13,32 +13,15 @@ use crate::server::{CliAuthMechanism, Client};
 
 /// Whether the connection uses CLI OIDC for first-party Mistral requests.
 /// Prefers the server-bound mechanism from `initialize` / setup rebinds;
-/// falls back to the rollout flag only for the pre-initialize window or older
-/// servers that omit `cliAuthMechanism` (counterpart to
+/// defaults to OIDC for the pre-initialize window or older servers that omit
+/// `cliAuthMechanism` (counterpart to
 /// `setup::wizard::context::OnboardingContext::from_status`).
 pub fn uses_oidc_for_client(client: Option<&Client>) -> bool {
     match client.and_then(Client::cli_auth_mechanism) {
         Some(CliAuthMechanism::Oidc) => true,
         Some(CliAuthMechanism::ApiKey) => false,
-        None => env_flag_enabled(),
+        None => true,
     }
-}
-
-/// Legacy rollout-flag fallback, used only when talking to an older app-server
-/// that omits `cliAuthMechanism`.
-pub fn env_flag_enabled() -> bool {
-    env_flag_enabled_from(std::env::var("VIBE_CLI_OIDC_ENABLED").ok().as_deref())
-}
-
-/// Cross-platform opt-out rule for `VIBE_CLI_OIDC_ENABLED`: enabled unless
-/// explicitly set to `0`, `false`, `no`, or `off` (case-insensitive).
-pub fn env_flag_enabled_from(raw: Option<&str>) -> bool {
-    raw.is_none_or(|value| {
-        !matches!(
-            value.trim().to_ascii_lowercase().as_str(),
-            "0" | "false" | "no" | "off"
-        )
-    })
 }
 
 // Present on Windows while a legacy Credential Manager or 3.2.3 overflow
@@ -55,8 +38,11 @@ pub fn has_stored_oidc_session() -> bool {
     let home = crate::utils::paths::vibe_home();
     let plain = || home.as_deref().is_some_and(has_oidc_tokens_file);
     let fallback = || {
-        allows_macos_ssh_fallback(cfg!(target_os = "macos"), is_ssh_session())
-            && home.as_deref().is_some_and(has_fallback_oidc_tokens_file)
+        allows_auto_fallback(
+            cfg!(target_os = "linux"),
+            cfg!(target_os = "macos"),
+            is_ssh_session(),
+        ) && home.as_deref().is_some_and(has_fallback_oidc_tokens_file)
     };
     let sign_out_pending = || has_sign_out_pending_marker(home.as_deref());
     let sealed = || {
@@ -153,9 +139,14 @@ fn is_ssh_session() -> bool {
         })
 }
 
-/// Only macOS SSH auto-mode sessions use the dedicated fallback entry.
+/// Only macOS SSH auto-mode sessions use the dedicated fallback entry on macOS.
 fn allows_macos_ssh_fallback(is_macos: bool, over_ssh: bool) -> bool {
     is_macos && over_ssh
+}
+
+/// Linux auto mode (always) and macOS SSH auto mode use the fallback entry.
+fn allows_auto_fallback(is_linux: bool, is_macos: bool, over_ssh: bool) -> bool {
+    is_linux || allows_macos_ssh_fallback(is_macos, over_ssh)
 }
 
 /// Auto mode falls back here when the OS keyring fails at runtime.

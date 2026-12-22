@@ -9,7 +9,6 @@ import re
 import shlex
 from string import Formatter
 from typing import Annotated, Any, Literal
-from urllib.parse import urlparse
 
 from pydantic import (
     BaseModel,
@@ -227,6 +226,11 @@ class SandboxNetworkAccess(StrEnum):
 
 
 _WILDCARD_CHARS = frozenset("*?[")
+_PATH_SEPARATORS = re.compile(r"[/\\]")
+
+
+def is_sandbox_pattern(rule: str) -> bool:
+    return not _WILDCARD_CHARS.isdisjoint(rule)
 
 
 class SandboxFilesystemConfig(BaseModel):
@@ -243,11 +247,25 @@ class SandboxFilesystemConfig(BaseModel):
         for pattern, access in rules.items():
             if access is SandboxFilesystemAccess.BLOCKED:
                 continue
-            if _WILDCARD_CHARS.isdisjoint(pattern):
+            if not is_sandbox_pattern(pattern):
                 continue
             raise ValueError(
                 f'[sandbox.filesystem] rule "{pattern}" = "{access}": a wildcard'
                 ' pattern can only be "blocked". Use a plain path to allow access.'
+            )
+        return rules
+
+    @field_validator("rules", mode="after")
+    @classmethod
+    def no_parent_segments(
+        cls, rules: dict[str, SandboxFilesystemAccess]
+    ) -> dict[str, SandboxFilesystemAccess]:
+        for rule in rules:
+            if ".." not in _PATH_SEPARATORS.split(rule):
+                continue
+            raise ValueError(
+                f'[sandbox.filesystem] rule "{rule}": ".." is not allowed in a path'
+                " or pattern. Write the path without it."
             )
         return rules
 
@@ -269,11 +287,6 @@ class SandboxConfig(BaseModel):
     allow_unsandboxed: bool = True
     filesystem: SandboxFilesystemConfig = Field(default_factory=SandboxFilesystemConfig)
     network: SandboxNetworkConfig = Field(default_factory=SandboxNetworkConfig)
-
-
-# Mistral's internal AI gateway, an OpenAI-compatible proxy whose vision models
-# take images in a tool message.
-_TOOL_RESULT_IMAGE_HOSTS = frozenset({"internal-ai-gateway.mistralai.com"})
 
 
 class ProviderConfig(BaseModel):
@@ -302,10 +315,12 @@ class ProviderConfig(BaseModel):
     # do not emit a finish reason, to avoid spurious incomplete-stream errors.
     emits_finish_reason: bool = True
     # Whether this provider takes images in a tool message, which the OpenAI
-    # Chat Completions spec does not allow (text only). Unset (None), it is on
-    # only for a known endpoint that takes them (`sends_tool_result_images`);
-    # off, a tool result reaches the model with `[Image]` in place of each
-    # image. The `mistral` backend sends tool images whatever this says.
+    # Chat Completions spec does not allow (text only). Unset (None), it is on;
+    # a model without image input still gets `[Image]` from the harness. On, set
+    # or unset, an endpoint that refuses any image in a tool message gets the
+    # request again with `[Image]`, and `[Image]` from then on. Off, a tool result
+    # reaches the model with `[Image]` in place of each image. The `mistral`
+    # backend sends tool images whatever this says.
     tool_result_images: bool | None = None
     project_id: str = ""
     region: str = ""
@@ -394,13 +409,9 @@ class ProviderConfig(BaseModel):
         """Whether tool-result images go in the tool message.
 
         The provider's ``tool_result_images`` when set, False included;
-        otherwise on only for an endpoint known to take them. Derived on read,
-        so a copy with another ``api_base`` never keeps a stale value.
+        otherwise on.
         """
-        if self.tool_result_images is not None:
-            return self.tool_result_images
-        host = (urlparse(self.api_base).hostname or "").rstrip(".")
-        return host in _TOOL_RESULT_IMAGE_HOSTS
+        return self.tool_result_images is not False
 
     @property
     def uses_vertex(self) -> bool:
@@ -1080,11 +1091,3 @@ class OtelRedactionMode(StrEnum):
     DEFAULT = auto()
     NONE = auto()
     STRICT = auto()
-
-
-class OtelSpanExporterConfig(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    endpoint: str
-    headers: dict[str, str] | None = None
-    use_cli_oidc: bool = False

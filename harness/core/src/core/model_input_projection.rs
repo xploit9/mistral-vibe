@@ -92,11 +92,7 @@ impl ImageOmission {
         if image_delivery.mode != ImageDeliveryMode::Native {
             return Self::NONE;
         }
-        let images: usize = messages
-            .iter()
-            .map(|stored| image_count(&stored.message))
-            .sum();
-        let over = images.saturating_sub(max_images.get() as usize);
+        let over = image_total(messages).saturating_sub(max_images.get() as usize);
         let batch = (max_images.get() as usize / 2).max(1);
         Self {
             count: over.div_ceil(batch) * batch,
@@ -139,8 +135,9 @@ impl ImageOmission {
 ///   followed by its link text for an embedded image or a source image, so it
 ///   can still open the resource with a tool.
 /// - A source image stays as is for a model that reads images: the Runtime
-///   puts its bytes in.
-/// - A resource link stays a link for every model, a web image's included.
+///   puts its bytes in, or sends the link of a web image, whose source is an
+///   HTTP(S) URL no resolver reads (ADR 0045).
+/// - A resource link stays a link for every model.
 ///
 /// The result borrows `block` unless the rule replaces it.
 pub(crate) fn project_model_input_content(
@@ -219,6 +216,15 @@ pub(crate) fn embedded_image(resource: &ResourceContents) -> Option<(&str, &str,
         }
         _ => None,
     }
+}
+
+/// The images `messages` hold, as `is_image_content` counts them: the count
+/// the image limit of a request applies to.
+pub(crate) fn image_total(messages: &[StoredMessage]) -> usize {
+    messages
+        .iter()
+        .map(|stored| image_count(&stored.message))
+        .sum()
 }
 
 /// The images `message` holds, as `is_image_content` counts them.

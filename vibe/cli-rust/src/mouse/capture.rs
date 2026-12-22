@@ -45,8 +45,11 @@ pub(crate) fn cancel_capture(app: &mut App, keep_selection: bool) {
                     | MouseTarget::Skills
                     | MouseTarget::SkillsBody
                     | MouseTarget::LoopsDetails
+                    | MouseTarget::HooksDetails
                     | MouseTarget::ConfigDetails
                     | MouseTarget::LoopsForm
+                    | MouseTarget::Scratchpad
+                    | MouseTarget::ScratchpadNote
                     | MouseTarget::McpOAuth
                     | MouseTarget::ConnectorAuth
                     | MouseTarget::OidcRecovery

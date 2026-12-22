@@ -5,18 +5,36 @@ its owner left mid-flight, with no ``session/resume`` of its own.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import AsyncGenerator, Callable
+from contextlib import aclosing, asynccontextmanager
 import json
 import os
 from pathlib import Path
 import shutil
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
 from mistralai_vibe_local_harness.protocol import (
     RustCompletionResultToolCallPart,
+    RustLLMCallAction,
     RustTextContentBlock,
+)
+from mistralai_vibe_local_harness.session_api.app_server.session.models import (
+    Event,
+    TurnTerminatedEvent,
+)
+from mistralai_vibe_local_harness.session_api.app_server.session.procedures import (
+    EventsReadParams,
+    SessionReadParams as ApiSessionReadParams,
+    SessionReadResponse as ApiSessionReadResponse,
+)
+from mistralai_vibe_local_harness.vibe._session_api_extensions import (
+    StreamBatch,
+    VibeSessionReadResponse,
+)
+from mistralai_vibe_local_harness.vibe._session_api_transport import (
+    LocalSessionApiTransport,
 )
 from tests.app_server._session_api_harness import model_answer
 from tests.app_server.test_interrupted_session_listing import (
@@ -33,7 +51,7 @@ from tests.app_server.test_interrupted_session_listing import (
 from tests.app_server.test_parked_sessions import _browser_tools
 from tests.stubs.local_sandbox import build_trusted_project
 from tests.stubs.subagent_programs import spawn_only
-from vibe.app_server import _left_turns
+from vibe.app_server import _left_turns, _session_api_path
 from vibe.app_server._connection_protocol import InitializeParams
 from vibe.app_server._left_turns import (
     LeftKind,
@@ -48,6 +66,7 @@ from vibe.app_server._scheduled_loop_registry import (
     LoopWakeResult,
     fire_loop_on_own_channel,
 )
+from vibe.app_server.client import AppServerClient
 from vibe.app_server.multiplex import ChannelOpen, serve_multiplexed
 from vibe.app_server.transport import JsonRpcTransport, memory_transport_pair
 from vibe.core.agents.models import ApprovalPolicyName
@@ -788,6 +807,52 @@ async def test_the_server_resumes_a_left_turn_with_its_client_s_open_options(
     assert extra in config.workspace.roots
     assert json.loads(saved.read_text())["options"]["workspace_roots"] == [str(extra)]
     assert "widened_roots" not in _stored_metadata(saved.parent)
+
+
+@pytest.mark.asyncio
+async def test_the_server_resumes_a_left_turn_without_the_folders_its_client_withdrew(
+    config_dir: Path,
+    tmp_path: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    process_services: ProcessServices,
+) -> None:
+    """*Prepare*: An older Desktop opened the session with its shared
+        attachments folder, which holds every session's attachments, beside
+        the session's own folder inside it; the session's turn was left
+        mid-flight.
+    *Do*: Desktop connects again, withdrawing the shared folder, and the
+        server alone carries the turn on.
+    *Assert*: The turn runs with the session's own folder but not the shared
+        one, and the saved options stay as the client chose them.
+    """
+    project = _project(tmp_path_factory)
+    shared = tmp_path_factory.mktemp("code-attachments").resolve()
+    own = shared / "session-a"
+    own.mkdir()
+    session_id = await _left_mid_turn_in(
+        project,
+        {"workspaceRoots": [str(project), str(shared), str(own)]},
+        config_dir,
+        tmp_path,
+        monkeypatch,
+        process_services,
+    )
+    saved = next((tmp_path / "dead").rglob("open_options.json"))
+    chosen = saved.read_bytes()
+    calls = _recording_model_calls(monkeypatch)
+
+    second = _Resuming(process_services)
+    await _open_resuming(
+        second, "1", DESKTOP, client_tools={"withdrawnRoots": [str(shared)]}
+    )
+    await _until_completed(second, "1", session_id)
+    await second.close()
+
+    roots = calls[0].workspace.roots
+    assert own in roots
+    assert shared not in roots
+    assert saved.read_bytes() == chosen
 
 
 @pytest.mark.asyncio
@@ -1757,6 +1822,193 @@ async def test_a_subagent_turn_left_mid_flight_is_carried_on_and_reaches_its_par
     ]
 
 
+def _hold_subagent_finish(
+    monkeypatch: pytest.MonkeyPatch, parent_id: str, *, release_after_read: bool
+) -> tuple[asyncio.Event, asyncio.Event]:
+    held, release = asyncio.Event(), asyncio.Event()
+    read_stream = LocalSessionApiTransport.read_stream
+    read_with_extensions = LocalSessionApiTransport.read_with_extensions
+
+    async def hold_finish(
+        transport: LocalSessionApiTransport, params: EventsReadParams
+    ) -> AsyncGenerator[StreamBatch]:
+        stream = cast(AsyncGenerator[StreamBatch], read_stream(transport, params))
+        async with aclosing(stream) as batches:
+            async for batch in batches:
+                if (
+                    transport.session_id == parent_id
+                    and params.session_id != parent_id
+                    and any(
+                        isinstance(item, Event)
+                        and isinstance(item.payload, TurnTerminatedEvent)
+                        for item in batch.events
+                    )
+                ):
+                    held.set()
+                    await release.wait()
+                yield batch
+
+    async def read_child(
+        transport: LocalSessionApiTransport, params: ApiSessionReadParams
+    ) -> tuple[ApiSessionReadResponse, VibeSessionReadResponse]:
+        child_read = (
+            transport.session_id == parent_id and params.session_id != parent_id
+        )
+        reply = await read_with_extensions(transport, params)
+        if child_read and held.is_set() and release_after_read:
+            release.set()
+        return reply
+
+    monkeypatch.setattr(LocalSessionApiTransport, "read_stream", hold_finish)
+    monkeypatch.setattr(LocalSessionApiTransport, "read_with_extensions", read_child)
+    return held, release
+
+
+@asynccontextmanager
+async def _subagent_with_unpublished_finish(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    process_services: ProcessServices,
+    *,
+    release_after_read: bool,
+) -> AsyncGenerator[tuple[AppServerClient, dict[str, str], dict[str, str], Any]]:
+    model = _ParentAndHeldReader(parent_waits=False)
+    monkeypatch.setattr(_local_actions, "execute_completion", model)
+    project = build_trusted_project(tmp_path / "project", monkeypatch)
+    client_transport, server_transport = memory_transport_pair()
+    server = await create_harness_server(
+        server_transport,
+        transport_kind="stdio",
+        process=HarnessProcess(services=process_services),
+    )
+    client = AppServerClient(client_transport, run_peer=server.serve)
+    try:
+        await client.request(
+            "initialize",
+            {
+                "clientInfo": {"name": "test", "version": "1", "entrypoint": "desktop"},
+                "account": DESKTOP["account"],
+            },
+        )
+        await client.notify("initialized")
+        started = await client.request(
+            "session/start",
+            {
+                "agentConfig": {
+                    "cwd": str(project),
+                    "approvalPolicy": ApprovalPolicyName.AUTO_APPROVE.value,
+                    "trustWorkspace": True,
+                }
+            },
+        )
+        parent = {"sessionId": started["state"]["session"]["id"]}
+        held, release = _hold_subagent_finish(
+            monkeypatch, parent["sessionId"], release_after_read=release_after_read
+        )
+        try:
+            await client.request(
+                "turn/start",
+                {**parent, "message": [{"type": "text", "text": _DELEGATE}]},
+            )
+            await asyncio.wait_for(model.reader_started.wait(), timeout=5)
+            async with asyncio.timeout(5):
+                while (await client.request("session/read", parent))["state"][
+                    "session"
+                ]["status"]["type"] != "idle":
+                    await asyncio.sleep(0.02)
+            [reader] = (await client.request("session/subagents/read", parent))[
+                "subagents"
+            ]
+            child = {"sessionId": reader["sessionId"]}
+            published = await client.request("session/read", child)
+            assert [turn["status"] for turn in published["state"]["turns"]] == [
+                "in_progress"
+            ]
+
+            model.reader_release.set()
+            await asyncio.wait_for(held.wait(), timeout=5)
+            [reader] = (await client.request("session/subagents/read", parent))[
+                "subagents"
+            ]
+            assert reader["status"] == "idle"
+            yield client, parent, child, published
+        finally:
+            release.set()
+            model.reader_release.set()
+    finally:
+        await client.close()
+
+
+def _assert_published_conversation(conversation: Any, published: Any) -> None:
+    assert conversation["state"]["turns"] == published["state"]["turns"]
+    assert conversation["lastEventId"] == published["lastEventId"]
+    assert conversation["lastEventId"] == conversation["state"]["eventId"]
+
+
+@pytest.mark.asyncio
+async def test_subagent_read_returns_the_completed_turn_after_catch_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, process_services: ProcessServices
+) -> None:
+    async with _subagent_with_unpublished_finish(
+        tmp_path, monkeypatch, process_services, release_after_read=True
+    ) as (client, _, child, _):
+        async with asyncio.timeout(3):
+            conversation = await client.request("session/read", child)
+
+    state = conversation["state"]
+    assert [turn["status"] for turn in state["turns"]] == ["completed"]
+    assert conversation["lastEventId"] == state["eventId"]
+
+
+@pytest.mark.asyncio
+async def test_subagent_read_returns_the_published_turn_when_catch_up_times_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, process_services: ProcessServices
+) -> None:
+    monkeypatch.setattr(_session_api_path, "_DRAIN_TIMEOUT_SECONDS", 0.1)
+    async with _subagent_with_unpublished_finish(
+        tmp_path, monkeypatch, process_services, release_after_read=False
+    ) as (client, _, child, published):
+        async with asyncio.timeout(3):
+            conversation = await client.request("session/read", child)
+
+    _assert_published_conversation(conversation, published)
+
+
+@pytest.mark.asyncio
+async def test_subagent_read_returns_the_published_turn_during_compaction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, process_services: ProcessServices
+) -> None:
+    summarizing, finish_summary = asyncio.Event(), asyncio.Event()
+    async with _subagent_with_unpublished_finish(
+        tmp_path, monkeypatch, process_services, release_after_read=False
+    ) as (client, parent, child, published):
+        complete = _local_actions.execute_completion
+
+        async def pause_summary(
+            action: RustLLMCallAction, *args: Any, **kwargs: Any
+        ) -> Any:
+            if action.trigger != "manual":
+                return await complete(action, *args, **kwargs)
+            summarizing.set()
+            await finish_summary.wait()
+            return model_answer(
+                action, [RustTextContentBlock(text="<summary>Done</summary>")]
+            )
+
+        monkeypatch.setattr(_local_actions, "execute_completion", pause_summary)
+        compact = asyncio.create_task(client.request("session/compact", parent))
+        try:
+            await asyncio.wait_for(summarizing.wait(), timeout=5)
+            async with asyncio.timeout(3):
+                conversation = await client.request("session/read", child)
+            assert not compact.done()
+        finally:
+            finish_summary.set()
+            await asyncio.wait_for(compact, timeout=5)
+
+    _assert_published_conversation(conversation, published)
+
+
 @pytest.mark.asyncio
 async def test_a_fork_of_a_closed_session_keeps_the_options_it_was_opened_with(
     config_dir: Path,
@@ -1884,14 +2136,19 @@ async def test_a_fork_of_a_live_source_keeps_the_source_s_saved_options(
     monkeypatch: pytest.MonkeyPatch,
     process_services: ProcessServices,
 ) -> None:
-    """*Prepare*: A session Desktop opened trusting its project, with
-        instructions, then closed; another channel resumes it naming nothing,
-        so it runs live without options of its own.
+    """*Prepare*: A session an older Desktop opened trusting its project,
+        with instructions and its shared attachments folder beside the
+        session's own folder inside it, then closed; another channel, which
+        withdraws the shared folder, resumes it naming nothing, so it runs
+        live without options of its own.
     *Do*: Fork it from there, plainly or by a rewind, and run a turn in the
         fork.
-    *Assert*: The fork saved its source's options.
+    *Assert*: The fork saved its source's options, without the shared folder.
     """
     project = _project(tmp_path_factory)
+    shared = tmp_path_factory.mktemp("code-attachments").resolve()
+    own = shared / "session-a"
+    own.mkdir()
     monkeypatch.setattr(_local_actions, "execute_completion", _answer_at_once)
     _persist_sessions(config_dir, tmp_path)
     server = _Multiplexed(process_services)
@@ -1904,6 +2161,7 @@ async def test_a_fork_of_a_live_source_keeps_the_source_s_saved_options(
                 "cwd": str(project),
                 "trustWorkspace": True,
                 "instructions": "Answer briefly.",
+                "workspaceRoots": [str(shared), str(own)],
             }
         },
     )
@@ -1920,7 +2178,9 @@ async def test_a_fork_of_a_live_source_keeps_the_source_s_saved_options(
         )
         await _until_completed(server, "1", source_id)
     await server.rpc("1", "session/stop", {"sessionId": source_id})
-    await server.open("2", **DESKTOP)
+    await _open_resuming(
+        server, "2", DESKTOP, client_tools={"withdrawnRoots": [str(shared)]}
+    )
     await server.rpc("2", "session/resume", {"sessionId": source_id})
 
     forked = await server.rpc(
@@ -1941,6 +2201,8 @@ async def test_a_fork_of_a_live_source_keeps_the_source_s_saved_options(
     assert fork_id != source_id
     assert saved["options"]["trust_workspace"] is True
     assert saved["options"]["instructions"] == "Answer briefly."
+    assert str(own) in saved["options"]["workspace_roots"]
+    assert str(shared) not in saved["options"]["workspace_roots"]
 
 
 @pytest.mark.asyncio
@@ -2283,6 +2545,69 @@ async def test_a_fork_naming_nothing_opens_with_its_source_s_saved_open_options(
     system = "\n".join(str(m.content) for m in messages if m.role == "system")
     assert "CUSTOM FORK PROMPT" in system
     assert all(tool.name != "todo" for tool in tools)
+
+
+@pytest.mark.asyncio
+async def test_a_fork_naming_nothing_leaves_out_the_folders_its_client_withdrew(
+    config_dir: Path,
+    tmp_path: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    process_services: ProcessServices,
+) -> None:
+    """*Prepare*: An older Desktop opened a session with its shared
+        attachments folder, which holds every session's attachments, beside
+        the session's own folder inside it; closed after a turn.
+    *Do*: A client withdrawing the shared folder forks it naming nothing, and
+        runs a turn in the fork.
+    *Assert*: The fork runs with the source's own folder but not the shared
+        one, and its own saved options leave the shared one out. A fork
+        naming nothing continues its source's conversation, so it keeps the
+        source's own folder (Desktop names its forks' roots).
+    """
+    project = _project(tmp_path_factory)
+    shared = tmp_path_factory.mktemp("code-attachments").resolve()
+    own = shared / "session-a"
+    own.mkdir()
+    monkeypatch.setattr(_local_actions, "execute_completion", _answer_at_once)
+    _persist_sessions(config_dir, tmp_path)
+    server = _Multiplexed(process_services)
+    await server.open("1", **DESKTOP)
+    started = await server.rpc(
+        "1",
+        "session/start",
+        {
+            "agentConfig": {
+                "cwd": str(project),
+                "workspaceRoots": [str(project), str(shared), str(own)],
+            }
+        },
+    )
+    source_id = started["state"]["session"]["id"]
+    await server.turn("1", source_id, "work on it")
+    await server.rpc("1", "session/stop", {"sessionId": source_id})
+    calls = _recording_model_calls(monkeypatch)
+
+    await _open_resuming(
+        server, "2", DESKTOP, client_tools={"withdrawnRoots": [str(shared)]}
+    )
+    forked = await server.rpc("2", "session/fork", {"sourceSessionId": source_id})
+    fork_id = forked["state"]["session"]["id"]
+    await server.turn("2", fork_id, "continue")
+    await _until_completed(server, "2", fork_id)
+    await server.close()
+
+    roots = calls[-1].workspace.roots
+    assert own in roots
+    assert shared not in roots
+    record = next(
+        path
+        for path in tmp_path.rglob("open_options.json")
+        if path.parent.name == fork_id
+    )
+    saved_roots = json.loads(record.read_bytes())["options"]["workspace_roots"]
+    assert str(own) in saved_roots
+    assert str(shared) not in saved_roots
 
 
 @pytest.mark.asyncio

@@ -92,11 +92,16 @@ def _turn(
     )
 
 
-def cleared_state() -> dict[str, Any]:
-    """Build the empty replacement state a `session/history/clear` answers with."""
+def cleared_state(*carried: AppServerEvent) -> dict[str, Any]:
+    """Build the replacement state a `session/history/clear` answers with, carrying `carried` before its checkpoint."""
     state = json.loads(json.dumps(_fixture["handshake"]["session/start"]["state"]))
     state["session"]["id"] = CLEARED_SESSION_ID
-    state["history"] = []
+    state["history"] = [event["params"]["entry"] for event in carried]
+    if carried:
+        checkpoint = _entry(
+            "checkpoint", kind="clear", message="New conversation started"
+        )
+        state["history"].append(checkpoint)
     return state
 
 
@@ -530,7 +535,11 @@ def manual_shell(
 
 
 def bash_failed(
-    command: str, error: str = "command failed", *, entry_id: str | None = None
+    command: str,
+    error: str = "command failed",
+    *,
+    entry_id: str | None = None,
+    code: str | None = None,
 ) -> AppServerEvent:
     """Build a failed bash effect whose result display reports success=False."""
     return _added(
@@ -541,7 +550,7 @@ def bash_failed(
             detail=_bash_detail(command),
             state={
                 "status": "failed",
-                "error": {"message": error, "code": None, "details": None},
+                "error": {"message": error, "code": code, "details": None},
                 "output": None,
                 "outputText": "",
                 "durationMs": 0.0,

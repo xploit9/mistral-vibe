@@ -8,7 +8,9 @@ metadata change routed through the holder (:data:`HOLDER_ROUTED`, and
 write. Only the holder writes. Another connection is refused with
 ``conflict``, ``data.reason: "held_by_another_connection"`` and the holder's
 label; a write to a session the process has open with no holder (parked, or
-running a left turn) is refused with ``data.reason: "no_holder"``.
+running a left turn) is refused with ``data.reason: "no_holder"``, except a
+``session/resume`` that takes a background session back (:func:`takes_back`):
+the connection attaches to it and becomes its holder.
 
 Only the shared server enforces it (``OpenSessions.enforce_ownership``):
 Desktop's multiplexed processes let one channel answer the callbacks of a
@@ -38,9 +40,11 @@ READS: Final = frozenset({
     "session/turns/list",
     "session/turn/queue/read",
     "session/context/read",
+    "session/scratchpad/read",
     "session/subagents/read",
     "session/subagents/wait",
     "session/rewind/read",
+    "session/cut/read",
     "session/leftTurns/read",
     "session/turnsInFlight/read",
     "session/backgroundProcess/output",
@@ -75,6 +79,14 @@ def is_write(method: str, params: Mapping[str, Any]) -> bool:
     if method == "session/archive":
         return params.get("requireIdle") is not True
     return True
+
+
+def takes_back(method: str, params: Mapping[str, Any]) -> bool:
+    """Whether the request takes a background session it names back: a
+    ``session/resume`` not for viewing. The CLI sends it only on a user
+    action (``vibe --resume <id>``, the Sessions page).
+    """
+    return method == "session/resume" and params.get("viewing") is not True
 
 
 def named_session(params: Mapping[str, Any]) -> str | None:
@@ -130,7 +142,7 @@ def no_holder(session_id: str) -> RequestFailure:
     return RequestFailure(
         ProtocolErrorCode.CONFLICT,
         f"Session {session_id} runs with no client holding it",
-        {"reason": NO_HOLDER},
+        {"reason": NO_HOLDER, "sessionId": session_id},
     )
 
 
@@ -222,4 +234,5 @@ __all__ = [
     "named_session",
     "no_holder",
     "parse_ps_line",
+    "takes_back",
 ]

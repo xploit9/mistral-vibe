@@ -1489,7 +1489,11 @@ class VibeConfigSchema(ConfigSchema):  # noqa: PLR0904 - the effective config re
         description=(
             "Create new Sessions on the target runtime. Experimental: such a"
             " Session refuses capabilities it does not support yet (such as"
-            " plugins, hooks, and MCP Apps)."
+            " plugins, hooks, and MCP Apps). Only your user config (config.toml"
+            " or config.d), your organization's config, or"
+            " VIBE_EXPERIMENTAL_TARGET_RUNTIME sets it — or, when none of those"
+            " does, the vibe_cli_target_runtime_migration GrowthBook rollout (a"
+            " project config or agent profile is ignored, with a warning)."
         ),
     )
 
@@ -1747,7 +1751,16 @@ class VibeConfigSchema(ConfigSchema):  # noqa: PLR0904 - the effective config re
         ),
     )
     enable_update_checks: Annotated[bool, WithReplaceMerge()] = True
-    enable_notifications: Annotated[bool, WithReplaceMerge()] = True
+    enable_notifications: Annotated[bool, WithReplaceMerge()] = Field(
+        default=True,
+        description=(
+            "When a turn ends or waits for your approval or answer while the"
+            " terminal is in the background, ring the bell and mark the window"
+            " title (Task Complete, Action Required). A terminal that shows Vibe's"
+            " status itself, with experimental_enable_tab_status, shows it there"
+            " instead."
+        ),
+    )
     keep_awake: Annotated[bool, WithReplaceMerge()] = Field(
         default=False,
         description=(

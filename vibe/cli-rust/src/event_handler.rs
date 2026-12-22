@@ -119,6 +119,7 @@ pub fn dangerous_directory_text(reason: &str) -> String {
 /// cache. Failures are logged, never surfaced. Replay runs have no PyPI, so
 /// the check stays offline there like the other replay-gated subsystems.
 fn spawn_background_update_check(enabled: bool) {
+    use crate::update_notifier::gateway::UpdateGateway;
     if !enabled || crate::utils::is_replaying() {
         return;
     }
@@ -127,18 +128,27 @@ fn spawn_background_update_check(enabled: bool) {
         let gateway =
             crate::update_notifier::gateway::UpdateCheckGateway::for_project("mistral-vibe").await;
         let now = crate::utils::now_unix();
-        if let Err(error) = crate::update_notifier::update::get_update_if_available(
+        let current = env!("CARGO_PKG_VERSION");
+        let checked = crate::update_notifier::update::get_update_if_available(
             &gateway,
-            env!("CARGO_PKG_VERSION"),
+            current,
             &repository,
             now,
             false,
         )
-        .await
-        {
-            // A failed cache write never reaches here: it is logged inside.
-            tracing::warn!("Update check failed: {}", error.message)
+        .await;
+        // A failed cache write never reaches here: it is logged inside.
+        if let Err(error) = &checked {
+            tracing::warn!("Update check failed: {}", error.message);
         }
+        crate::update_notifier::uv_warm::warm_after_check(
+            &checked,
+            gateway.source(),
+            &repository,
+            current,
+            now,
+        )
+        .await;
     });
 }
 
@@ -1140,7 +1150,14 @@ fn turn_error_message(app: &App, turn: &PublicTurn, retryable: bool) -> Option<(
     }
     let message = match turn.error_code() {
         Some("rate_limit") => rate_limit_message(app.whoami.account()),
-        Some("usage_limit") => USAGE_LIMIT_MESSAGE.to_owned(),
+        Some("usage_limit") => crate::usage_limit::message(
+            // The account read for the model this turn used, as the footer gauge reads it.
+            app.whoami
+                .hit(crate::usage_gauge::account_model(app))
+                .map_or(&serde_json::Value::Null, |reads| &reads.account),
+            turn.error_message(),
+            crate::usage_limit::now(),
+        ),
         _ => bounded_message(turn.error_message().unwrap_or("Turn failed")).into_owned(),
     };
     let hint = if retryable {
@@ -1150,10 +1167,6 @@ fn turn_error_message(app: &App, turn: &PublicTurn, retryable: bool) -> Option<(
     };
     Some((message, hint))
 }
-
-/// The `usage_limit` failure: the account has no credit left.
-pub const USAGE_LIMIT_MESSAGE: &str =
-    "Your account has no credit left. Add credit, then run /goal resume or retry.";
 
 /// The friendly rate-limit text, with the
 /// upgrade line only when the account exposes a rate-limit action.

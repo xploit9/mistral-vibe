@@ -20,6 +20,10 @@ mod app_server_crash;
 mod approval_keys;
 #[path = "units/approval_options.rs"]
 mod approval_options;
+#[path = "units/approval_outside_scope.rs"]
+mod approval_outside_scope;
+#[path = "units/approval_outside_scope_resize.rs"]
+mod approval_outside_scope_resize;
 #[path = "units/approval_resolved.rs"]
 mod approval_resolved;
 #[path = "units/argument_hint.rs"]
@@ -34,6 +38,8 @@ mod artifacts_dismissed;
 mod artifacts_guards;
 #[path = "units/artifacts_modal.rs"]
 mod artifacts_modal;
+#[path = "units/auth_app_small_terminal.rs"]
+mod auth_app_small_terminal;
 #[path = "units/banner.rs"]
 mod banner;
 #[path = "units/bash_file_completion.rs"]
@@ -158,6 +164,8 @@ mod crossterm_keys;
 mod cwd_follow;
 #[path = "units/debug_console.rs"]
 mod debug_console;
+#[path = "units/denied_tool_label.rs"]
+mod denied_tool_label;
 #[path = "units/departed_session_callbacks.rs"]
 mod departed_session_callbacks;
 #[path = "units/dir_complete.rs"]
@@ -362,8 +370,6 @@ mod message_queue;
 mod message_queue_delivery;
 #[path = "units/message_queue_replacement.rs"]
 mod message_queue_replacement;
-#[path = "units/message_queue_serialization.rs"]
-mod message_queue_serialization;
 #[path = "units/misc_state.rs"]
 mod misc_state;
 #[path = "units/mode_indicator.rs"]
@@ -526,6 +532,8 @@ mod queue_feedback_session;
 mod queue_hints;
 #[path = "units/queue_images.rs"]
 mod queue_images;
+#[path = "units/queue_one_by_one.rs"]
+mod queue_one_by_one;
 #[path = "units/queue_paused_after_interrupt.rs"]
 mod queue_paused_after_interrupt;
 #[path = "units/queue_promotion_settles.rs"]
@@ -588,8 +596,12 @@ mod run_export_subagents;
 mod runtime_refresh;
 #[path = "units/scheduled_loop_fired.rs"]
 mod scheduled_loop_fired;
+#[path = "units/scratchpad_app.rs"]
+mod scratchpad_app;
 #[path = "units/scroll_anchor.rs"]
 mod scroll_anchor;
+#[path = "units/scroll_pane.rs"]
+mod scroll_pane;
 #[path = "units/scroll_top_pin.rs"]
 mod scroll_top_pin;
 #[path = "units/scrollbar_drag.rs"]
@@ -787,6 +799,10 @@ mod system_proxy;
 mod tab_bar;
 #[path = "units/tab_cells.rs"]
 mod tab_cells;
+#[path = "units/table_cell_glyphs.rs"]
+mod table_cell_glyphs;
+#[path = "units/table_cell_rectangle.rs"]
+mod table_cell_rectangle;
 #[path = "units/terminal_cwd.rs"]
 mod terminal_cwd;
 #[path = "units/terminal_notifier.rs"]
@@ -826,6 +842,8 @@ mod subagent_click;
 mod subagent_list;
 #[path = "units/subagent_sessions.rs"]
 mod subagent_sessions;
+#[path = "units/subagent_stop.rs"]
+mod subagent_stop;
 #[path = "units/subagent_transcript.rs"]
 mod subagent_transcript;
 #[path = "units/subagent_view_keys.rs"]
@@ -935,6 +953,8 @@ mod terminal_lifecycle;
 mod text_case;
 #[path = "units/update_uv_oracle.rs"]
 mod update_uv_oracle;
+#[path = "units/update_uv_warm_receipt.rs"]
+mod update_uv_warm_receipt;
 #[path = "units/update_version.rs"]
 mod update_version;
 #[path = "units/usage_app.rs"]
@@ -953,10 +973,14 @@ mod vim;
 mod vim_count;
 #[path = "units/vim_edit.rs"]
 mod vim_edit;
+#[path = "units/vim_find.rs"]
+mod vim_find;
 #[path = "units/vim_object.rs"]
 mod vim_object;
 #[path = "units/vim_operator.rs"]
 mod vim_operator;
+#[path = "units/vim_parity.rs"]
+mod vim_parity;
 #[path = "units/vim_put.rs"]
 mod vim_put;
 #[path = "units/vim_render.rs"]

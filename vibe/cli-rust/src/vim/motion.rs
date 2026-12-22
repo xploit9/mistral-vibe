@@ -4,9 +4,11 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use unicode_width::UnicodeWidthChar;
 
 use super::edit::past_mention;
+use super::find;
 use super::operator::Pending;
 use super::{Mode, Plan, Vim};
 use crate::app::ChatInput;
+use crate::ui::tab_cells::{cells, cells_width};
 use crate::utils::graphemes::split_graphemes;
 use crate::utils::input_edit::{cursor_left, cursor_right, is_word, line_bounds};
 
@@ -144,9 +146,61 @@ pub(super) fn down(input: &str, cursor: usize, n: usize) -> Option<usize> {
     Some(at)
 }
 
+/// The start of the line `n` lines above the caret's, stopping at the first line; `None` when `n > 0`
+/// and the caret is already on the first line, where Vim's counted `k` fails.
+pub(super) fn up(input: &str, cursor: usize, n: usize) -> Option<usize> {
+    let mut at = line_bounds(input, cursor).0;
+    if n > 0 && at == 0 {
+        return None;
+    }
+    for _ in 0..n {
+        if at == 0 {
+            break;
+        }
+        at = line_bounds(input, at - 1).0;
+    }
+    Some(at)
+}
+
+/// The drawn column `j` and `k` aim at: the one kept from the last `j`, `k` or `$` (`usize::MAX` for line ends)
+/// while the caret has not moved since, else the caret's.
+pub(super) fn aimed_column(chat: &ChatInput) -> usize {
+    let (input, cursor) = (chat.input.as_str(), chat.cursor);
+    chat.vertical_column
+        .filter(|kept| kept.cursor == cursor && kept.input_len == input.len())
+        .map_or_else(
+            || cells_width(&input[line_bounds(input, cursor).0..cursor], 0),
+            |kept| kept.column,
+        )
+}
+
+/// Where `j` or `k` aiming at `column` lands on the line starting at `line`: the character drawn there, or the
+/// line's last one when it is shorter.
+pub(super) fn same_column(input: &str, column: usize, line: usize) -> usize {
+    cells(&input[line..line_bounds(input, line).1], 0)
+        .find(|cell| cell.column + cell.width > column)
+        .map_or_else(|| last_char(input, line), |cell| line + cell.byte)
+}
+
 /// The start of line `n` (from 1), or of the last line when there are fewer.
 pub(super) fn line_start(input: &str, n: usize) -> usize {
     down(input, 0, n.saturating_sub(1)).unwrap_or(0)
+}
+
+/// `n` graphemes right of `cursor`, stopping at its line's end.
+pub(super) fn right_on_line(input: &str, cursor: usize, n: usize) -> usize {
+    let end = line_bounds(input, cursor).1;
+    repeat(n, cursor, |at| if at < end { right(input, at) } else { at })
+}
+
+/// `n` graphemes left of `cursor`, stopping at its line's start.
+pub(super) fn left_on_line(input: &str, cursor: usize, n: usize) -> usize {
+    let start = line_bounds(input, cursor).0;
+    repeat(
+        n,
+        cursor,
+        |at| if at > start { left(input, at) } else { at },
+    )
 }
 
 /// `step` applied `n` times from `at`.
@@ -164,8 +218,9 @@ pub(super) fn plan(vim: &mut Vim, chat: &ChatInput, c: char, count: Option<usize
         false => last_char(input, at),
     };
     let n = count.unwrap_or(1);
+    // Visual mode never recalls history, so its `j` and `k` stop at the draft's edges like counted ones.
     let vertical = |code| Plan {
-        counted: count.is_some(),
+        counted: count.is_some() || visual,
         ..Plan::keys(vec![KeyEvent::new(code, KeyModifiers::NONE); n])
     };
     Some(match c {
@@ -205,6 +260,15 @@ pub(super) fn plan(vim: &mut Vim, chat: &ChatInput, c: char, count: Option<usize
             vim.op_count = count;
             Plan::default()
         }
+        'f' | 'F' | 't' | 'T' => {
+            vim.pending = Some(Pending::Find(None, c));
+            vim.op_count = count;
+            Plan::default()
+        }
+        ';' | ',' => match vim.find {
+            Some(last) => find::motion(chat, last.again(c == ','), n, true),
+            None => Plan::default(),
+        },
         _ => return None,
     })
 }

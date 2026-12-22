@@ -22,6 +22,8 @@ pub enum CommandEvent {
     Skills(Box<crate::skills_browser::Event>),
     /// The `/context` breakdown read, with the generation it was requested at.
     Context(Box<(u64, crate::context_app::Event)>),
+    /// The `/scratchpad` notes read, with the generation it was requested at.
+    Scratchpad(Box<(u64, crate::scratchpad::Event)>),
     /// A `/btw` answer, with the number of the question it answers.
     SideQuestion(u64, Result<String, String>),
     /// `/logout` cleared stored credentials; exit the TUI and print this line.
@@ -40,6 +42,12 @@ pub enum CommandEvent {
         harness: Option<String>,
     },
     Error(String),
+    /// A subagent stop the server refused: its turns can be stopped again, and the message says why.
+    SubagentStopFailed {
+        /// `(child id, turn id)` of each refused stop.
+        turns: Vec<(String, String)>,
+        message: String,
+    },
     Runtime(Value, String),
     VoiceSettings {
         runtime: Value,

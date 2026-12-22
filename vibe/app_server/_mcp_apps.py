@@ -44,6 +44,7 @@ if TYPE_CHECKING:
         MCPRouteSnapshot,
     )
     from vibe.app_server._session_data_store import ToolCallRecord
+    from vibe.app_server._target_connectors import TargetConnectorRouteSnapshot
 
 _UI_URI_SCHEME: Final = "ui://"
 
@@ -164,6 +165,9 @@ class SessionMcpApps:
         self._by_mcp_route: dict[str, McpApp] = {}
         self._mcp_discovery_pending = False
         self._by_entry: dict[str, McpApp | None] = {}
+        # Each entry's last copy with its app, reused while the entry is the
+        # same object, so an update keeps unchanged entries (``unchanged_prefix``).
+        self._shown: dict[str, tuple[PublicEffectEntry, PublicEffectEntry]] = {}
         self._recorded: dict[str, RecordedApp] = {}
         self._writes = (
             None if record is None else ToolCallRecordWrites(record, what="MCP App")
@@ -177,7 +181,9 @@ class SessionMcpApps:
         self._recorded = {**recorded, **self._recorded}
 
     def update_routes(
-        self, snapshot: ConnectorRouteSnapshot, catalog: ResolvedConnectorCatalog
+        self,
+        snapshot: ConnectorRouteSnapshot | TargetConnectorRouteSnapshot,
+        catalog: ResolvedConnectorCatalog,
     ) -> None:
         uris = {
             (connector.raw_id, tool.raw_name): tool.ui_resource_uri
@@ -239,9 +245,16 @@ class SessionMcpApps:
         )
         if app is None:
             return entry
-        return entry.model_copy(
-            update={"detail": entry.detail.model_copy(update={"mcp_app": app})}
-        )
+        shown = self._shown.get(entry.id)
+        if shown is None or shown[0] is not entry:
+            shown = (
+                entry,
+                entry.model_copy(
+                    update={"detail": entry.detail.model_copy(update={"mcp_app": app})}
+                ),
+            )
+            self._shown[entry.id] = shown
+        return shown[1]
 
     def _decide(self, entry: PublicEffectEntry, tool_name: str) -> McpApp | None:
         call_id = effect_tool_call_id(entry)

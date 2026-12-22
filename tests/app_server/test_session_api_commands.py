@@ -31,6 +31,7 @@ from mistralai_vibe_local_harness.protocol import (
     RustToolGroupDefinition,
 )
 from mistralai_vibe_local_harness.session_api.app_server.session.models import (
+    AgentConfig,
     ToolDefinition,
 )
 from mistralai_vibe_local_harness.session_api.app_server.session.transport import (
@@ -861,6 +862,7 @@ _KNOWN_LOCAL_FIELDS = frozenset({
     "env",
     "extra_headers",
     "execution_metadata_limit",
+    "genai_span_sink",
     "helper_crashes",
     "http_transport_pool",
     "idle_starts",
@@ -868,6 +870,9 @@ _KNOWN_LOCAL_FIELDS = frozenset({
     "max_tokens",
     "model",
     "model_request_sink",
+    # The same policy in every derivation of a Session (one constant of the app server), so a
+    # model switch keeps it.
+    "oversized_results",
     "permission_resolver",
     "tool_policy",
     "process_authority",
@@ -876,6 +881,7 @@ _KNOWN_LOCAL_FIELDS = frozenset({
     "declared_tool_mode",
     "provider",
     "reasoning_field_name",
+    "refusal_under_bypass",
     "region",
     "request_sent_sink",
     "retry_max_elapsed_time_s",
@@ -1940,3 +1946,31 @@ async def test_write_tools_rejection_is_caught_by_tool_bridge_sync(
     assert dropped == ("bad",)
     assert written_namespaces == [["vibe"]]
     await bridge.close()
+
+
+@pytest.mark.asyncio
+async def test_write_connectors_coerces_and_forces_non_none_only(
+    tmp_path: Path,
+) -> None:
+    from mistralai.vibe.harness.app_server import session as s
+
+    class _Cfg(_FakeTargetTransport):
+        config = AgentConfig()
+
+        async def request(
+            self, method: str, params: Any, result_type: Any, **_: Any
+        ) -> Any:
+            self.sent.append((method, params))
+            if method.endswith("/write"):
+                self.config = params.config
+            return result_type(config=self.config, last_event_id="e1")
+
+    t, sel = _Cfg(), s.ConnectorAllowlistSelection(connector_ids=["linear"])
+    cmds = _target_commands(t, tmp_path)
+    lin = s.MistralConnectorConfiguration(selection=sel, authentication="existing_only")
+    writes: list[int] = []
+    for cfg in (None, lin, lin, None, None):
+        await cmds.write_connectors(cfg)
+        assert (t.config.connectors is not None) is (cfg is not None)
+        writes.append(sum(m.endswith("/write") for m, _ in t.sent))
+    assert writes == [0, 1, 2, 3, 3]

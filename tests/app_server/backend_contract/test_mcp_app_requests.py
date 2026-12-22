@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -24,6 +25,7 @@ import respx
 import tomli_w
 
 from tests.app_server.backend_contract.conftest import (
+    SESSION_API_SWITCH,
     BackendContractConnection,
     connect_backend_contract_host,
     wait_for_background_integrations,
@@ -34,13 +36,16 @@ from vibe.app_server._process_services import ProcessServices
 from vibe.app_server.events import ServerWarning
 from vibe.app_server.models import (
     GenericEffectDetail,
+    HookNoticeDetail,
     McpServerAppReference,
     PublicEffectEntry,
+    PublicNoticeEntry,
     TextContentBlock,
 )
 from vibe.app_server.protocol import (
     AppServerResponseError,
     ClientCapabilities,
+    ConnectionEnvironment,
     McpAppCallToolResponse,
     McpAppPluginSource,
     McpAppReadResourceResponse,
@@ -120,12 +125,17 @@ class _Running:
 
 @asynccontextmanager
 async def _session(
-    workdir: Path, root: Path, calls: Path, process_services: ProcessServices
+    workdir: Path,
+    root: Path,
+    calls: Path,
+    process_services: ProcessServices,
+    environment: ConnectionEnvironment | None = None,
 ) -> AsyncIterator[_Running]:
     connection = await connect_backend_contract_host(
         session_options=SessionOptions(cwd=str(workdir), trust_workspace=True),
         capabilities=ClientCapabilities(),
         process_services=process_services,
+        environment=environment,
     )
     session = await connection.host.open_session()
     try:
@@ -589,6 +599,54 @@ async def test_a_user_servers_app_is_served_and_runs_with_no_prior_grant(
     assert source.keys() == {"kind", "server", "fingerprint"}
     assert (source["kind"], source["server"]) == ("mcp_server", "user-charts")
     assert user_server.server_calls() == ["refresh"]
+
+
+@pytest.mark.asyncio
+async def test_a_user_servers_app_is_served_to_a_client_that_sends_its_environment(
+    tmp_path: Path,
+    config_dir: Path,
+    process_services: ProcessServices,
+    backend_contract_mistral_api: respx.Route,
+) -> None:
+    """*Prepare*: An MCP server of the user's config with an app and no
+      ``cwd``; a client that sends its environment, ``PATH`` included.
+    *Do*: Read the app's resource and call a tool.
+    *Assert*: Both are served: the app's source is checked against the
+      server as the Runtime starts it, in the session's folder with the
+      variables it inherits from the client, so it is not refused as changed.
+    """
+    # Prepare
+    calls = tmp_path / "calls.jsonl"
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    _configure_user_server(config_dir, calls)
+    inherited = {
+        name: os.environ[name]
+        for name in ("PATH", "HOME", "TMPDIR", SESSION_API_SWITCH)
+        if name in os.environ
+    }
+    environment = ConnectionEnvironment(
+        vars={**inherited, "MISTRAL_API_KEY": "client-key"}, cwd=str(workdir)
+    )
+
+    async with _session(
+        workdir, workdir, calls, process_services, environment
+    ) as running:
+        # Do
+        read = validate_wire(McpAppReadResourceResponse, await _read_user_app(running))
+        await running.request(
+            "session/mcpApp/callTool",
+            server="user-charts",
+            toolName="refresh",
+            arguments={"series": [1]},
+        )
+
+        # Assert
+        assert read.contents[0]["text"] == "<html>chart</html>"
+        assert read.source.model_dump(mode="json", by_alias=True)["server"] == (
+            "user-charts"
+        )
+        assert running.server_calls() == ["refresh"]
 
 
 @pytest.mark.asyncio
@@ -2727,15 +2785,21 @@ async def test_target_session_mcp_app_hooks_emit_no_turn_notices_while_turn_hook
             assert refusal_data == {"code": "mcp_app_tool_denied"}
             assert "Blocked show" in refusal_msg
 
-            # A normal turn on the same session pushes its turn-scoped hook
-            # notice through the same FIFO notice pump, acting as a delivery
-            # barrier for any earlier out-of-turn notices.
+            # A normal turn on the same session runs a hook that saves its
+            # notice in the turn's history.
             turn_events = [event async for event in running.session.act("Show chart")]
             for event in turn_events:
                 if isinstance(event, ServerWarning):
                     warnings.append(
                         event.params.warning.model_dump(mode="json", by_alias=True)
                     )
+            read = validate_wire(
+                SessionReadResponse,
+                await running.connection.client.request(
+                    "session/read",
+                    SessionReadParams(session_id=running.session.session_id),
+                ),
+            )
         finally:
             collector.cancel()
             with suppress(asyncio.CancelledError):
@@ -2748,12 +2812,17 @@ async def test_target_session_mcp_app_hooks_emit_no_turn_notices_while_turn_hook
         assert recorded == [{"name": "refresh", "arguments": {"series": [9, 8]}}]
 
         hook_notices = [
-            w["details"]
-            for w in warnings
-            if isinstance(w.get("details"), dict)
-            and w["details"].get("kind") == "hook_completed"
+            (entry.detail.hook_name, entry.detail.scope, entry.turn_id)
+            for entry in read.state.history or []
+            if isinstance(entry, PublicNoticeEntry)
+            and isinstance(entry.detail, HookNoticeDetail)
+            and entry.detail.kind == "hook_completed"
         ]
-        assert len(hook_notices) == 1
-        assert hook_notices[0]["hookName"] == "deny-show"
-        assert isinstance(hook_notices[0].get("turnId"), str)
-        assert hook_notices[0]["turnId"] != ""
+        [(hook_name, scope, turn_id)] = hook_notices
+        assert (hook_name, scope) == ("deny-show", "pre_tool")
+        assert turn_id
+        assert not [
+            w
+            for w in warnings
+            if isinstance(w.get("details"), dict) and "hookName" in w["details"]
+        ]
