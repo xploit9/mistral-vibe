@@ -455,7 +455,7 @@ conversation/subagent_view_read_failed 7a7f2c2eabcb
 
 conversation/subagent_view_status 7058057c784f
 
-conversation/subagent_view_stop_hints 4e8499f257a7
+conversation/subagent_view_stop_hints f424499ce777
 
 conversation/subagent_view_stop_keys f677406f60aa
 
@@ -503,7 +503,7 @@ conversation/tool_approval_long_values c774d4977819
 
 conversation/tool_approval_once_only b13fec45de9e
 
-conversation/tool_approval_outside_scope 1c8d5a80528c
+conversation/tool_approval_outside_scope 05aa777791d9
 
 conversation/tool_approval_scroll 086a8efe0376
 
@@ -755,7 +755,7 @@ goal/unsupported c731a48cbf02
 
 goal/usage_limit 343e39ce973f
 
-goal/usage_limit_vibe_plan 20b2b9153be9
+goal/usage_limit_vibe_plan d5b047484f0e
 
 hints/narrow_config cce0ba7e40f9
 
@@ -771,7 +771,7 @@ hooks_command/create 5faa454112e6
 
 hooks_command/delete f9d77c6c49cc
 
-hooks_command/details_scroll_resets 233ff1da2115
+hooks_command/details_scroll_resets efa60e6deb0f
 
 hooks_command/details_scrollbar_drag 53912b4c43bb
 
@@ -897,7 +897,7 @@ input/vim_char_operators f017ea2887ed
 
 input/vim_count_repeat ba700a737ee0
 
-input/vim_find_objects e89b7234ef23
+input/vim_find_objects 7c20e6c43fa5
 
 input/vim_interrupt_hint 3529078eea9c
 
@@ -1169,7 +1169,7 @@ markdown/palette_textual_dark c3e4998ecde6
 
 markdown/quote_blocks_html c774d4977819
 
-markdown/table_alignment f25c40abf197
+markdown/table_alignment c1bddb509228
 
 markdown/table_cache_viewport 455f940ac41f
 
@@ -1179,7 +1179,7 @@ markdown/table_minimize_rows 768f0072ba1a
 
 markdown/table_wrap_resize 20fbb839d2c0
 
-markdown/task_lists 6c8ba26a6baa
+markdown/task_lists 46f57e218664
 
 markdown/wide_link 8f3fc83e9037
 
@@ -1499,7 +1499,7 @@ oidc_recovery/slash_login_complete 81bd35ef94b3
 
 oidc_recovery/slash_login_disabled df22c2b54d82
 
-oidc_recovery/startup_expired_sign_in_prompt 1b41a6a1f390
+oidc_recovery/startup_expired_sign_in_prompt 00f74b7302e8
 
 oidc_recovery/turn_401_dismiss_esc 279686a35306
 
@@ -1715,7 +1715,7 @@ queue/first_prompt_hint 3529078eea9c
 
 queue/hints_on_header cecbaa44c378
 
-queue/interrupt_holds_separate_prompts d0f656aec16e
+queue/interrupt_holds_separate_prompts d2896df456bc
 
 queue/loader_runs_between_queued_turns cecbaa44c378
 
@@ -1731,7 +1731,7 @@ queue/queue_selection_steady_caret fc59beeb3945
 
 queue/queued_prompt 8648a249728d
 
-queue/queued_prompts_promoted ee23a1417ed8
+queue/queued_prompts_promoted a7cfb163b4be
 
 queue/queued_turn_promoted 0a7145a7ccd5
 
@@ -1751,7 +1751,7 @@ queue/server_steers_into_waiting_turn e3161577ee05
 
 queue/steer_keeps_output_order 134d23156f51
 
-queue/steer_oldest_queued_prompt ec8123a11fa7
+queue/steer_oldest_queued_prompt ebddd381385f
 
 queue/steer_queued_prompt c8340d64e64c
 
@@ -1771,9 +1771,9 @@ rail/agents_list_open 901c9f04dc2b
 
 rail/agents_list_scrollbar_drag c774d4977819
 
-rail/agents_stop a589dca41fad
+rail/agents_stop dc2b14718653
 
-rail/agents_stop_all cc88df69ecb1
+rail/agents_stop_all 762f8fe7754b
 
 rail/agents_stop_all_failed 96ab39b67b68
 
@@ -1995,11 +1995,11 @@ scratchpad/scratchpad_empty 023469754dbf
 
 scratchpad/scratchpad_failed 023469754dbf
 
-scratchpad/scratchpad_list 19308a3d3aa7
+scratchpad/scratchpad_list 4fddf6649d76
 
 scratchpad/scratchpad_open_in_editor 023469754dbf
 
-scratchpad/scratchpad_read_and_back 854aa83e98cd
+scratchpad/scratchpad_read_and_back bc27fe013e93
 
 scratchpad/scratchpad_short_terminal 6b668d340ba3
 
@@ -2255,7 +2255,7 @@ slash_command/branch_malformed b811cad54169
 
 slash_command/branch_while_busy 4d687dddeb6b
 
-slash_command/clear_drops_todos 4cba701fe049
+slash_command/clear_drops_todos f2a7fc0368a2
 
 slash_command/clear_failed 0f5437645e5a
 
@@ -2875,7 +2875,7 @@ text_selection/table_cells_offscreen_drag c774d4977819
 
 text_selection/table_cells_offscreen_release c774d4977819
 
-text_selection/table_cells_rectangle 7be812af4cb2
+text_selection/table_cells_rectangle ce8dec949809
 
 text_selection/table_cells_rectangle_back c774d4977819
 
@@ -2883,7 +2883,7 @@ text_selection/table_cells_rectangle_clamp c774d4977819
 
 text_selection/table_cells_rectangle_copy_key 9c3c8237372d
 
-text_selection/table_cells_rectangle_empty_anchor b82891085eac
+text_selection/table_cells_rectangle_empty_anchor ded6e4e7bae3
 
 text_selection/table_cells_rectangle_header c774d4977819
 
@@ -3165,7 +3165,7 @@ usage/usage_navigation 868f4bd777f8
 
 usage/usage_payg f017ea2887ed
 
-usage/usage_windows 26dff7cb345c
+usage/usage_windows c588fd641942
 
 user_hints/disabled_live c774d4977819
 
